@@ -9,11 +9,11 @@ import {
   VolumeX,
   ChevronLeft,
   ChevronRight,
-  Clock,
+  Shield,
 } from 'lucide-react';
-import { INACTIVITY_OPTIONS } from '../../hooks/useDiary';
 import PageFlip from './PageFlip';
 import EntryNavigation from '../Navigation/EntryNavigation';
+import SecurityModal from '../Authentication/SecurityModal';
 import './DiaryBook.css';
 
 export default function DiaryBook({
@@ -22,6 +22,7 @@ export default function DiaryBook({
   ambientEnabled,
   soundEnabled,
   inactivityMinutes,
+  lockOnTabHide,
   entries,
   loading,
   saveStatus,
@@ -32,17 +33,21 @@ export default function DiaryBook({
   onDeleteEntry,
   onFlushSaves,
   onLockDiary,
+  onChangePasscode,
+  onRotateRecoveryKey,
   onUpdateInactivityMinutes,
+  onToggleLockOnTabHide,
+  onEraseDiary,
   onToggleAmbient,
   onToggleSound,
 }) {
   const pageFlipRef = useRef(null);
   const deleteDialogRef = useRef(null);
   const deleteTitleId = useId();
-  const timeoutSelectId = useId();
 
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [navOpen, setNavOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [entryToDelete, setEntryToDelete] = useState(null);
 
   // Jump to latest entry on initial load
@@ -91,6 +96,19 @@ export default function DiaryBook({
       events.forEach((evt) => window.removeEventListener(evt, resetTimer));
     };
   }, [inactivityMinutes, onFlushSaves, onLockDiary]);
+
+  // Lock on browser tab visibility change if enabled
+  useEffect(() => {
+    if (!lockOnTabHide) return undefined;
+    const handleVisibility = async () => {
+      if (document.visibilityState === 'hidden') {
+        await onFlushSaves();
+        onLockDiary(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [lockOnTabHide, onFlushSaves, onLockDiary]);
 
   // Open native <dialog> when delete confirmation is requested
   useEffect(() => {
@@ -192,24 +210,15 @@ export default function DiaryBook({
             <span>Index</span>
           </button>
 
-          <div className="qp-timeout-wrap" title="Auto-lock after inactivity">
-            <Clock size={14} aria-hidden="true" />
-            <label htmlFor={timeoutSelectId} className="visually-hidden">
-              Auto-lock inactivity timeout
-            </label>
-            <select
-              id={timeoutSelectId}
-              className="qp-timeout-select"
-              value={inactivityMinutes}
-              onChange={(e) => onUpdateInactivityMinutes(e.target.value)}
-            >
-              {INACTIVITY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.value === 0 ? 'No auto-lock' : `Lock ${opt.label}`}
-                </option>
-              ))}
-            </select>
-          </div>
+          <button
+            type="button"
+            className="qp-tool-btn"
+            onClick={() => setSecurityOpen(true)}
+            aria-label="Open security and backup settings"
+          >
+            <Shield size={15} aria-hidden="true" />
+            <span>Security</span>
+          </button>
 
           <button
             type="button"
@@ -339,6 +348,19 @@ export default function DiaryBook({
           setCurrentPageIndex(next);
           pageFlipRef.current?.turnToPage(next);
         }}
+      />
+
+      {/* Security, Passcode, Recovery & Backup Modal */}
+      <SecurityModal
+        isOpen={securityOpen}
+        inactivityMinutes={inactivityMinutes}
+        lockOnTabHide={lockOnTabHide}
+        onClose={() => setSecurityOpen(false)}
+        onChangePasscode={onChangePasscode}
+        onRotateRecoveryKey={onRotateRecoveryKey}
+        onUpdateInactivityMinutes={onUpdateInactivityMinutes}
+        onToggleLockOnTabHide={onToggleLockOnTabHide}
+        onEraseDiary={onEraseDiary}
       />
 
       {/* Native <dialog> Delete Confirmation */}

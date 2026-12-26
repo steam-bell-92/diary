@@ -1,0 +1,22 @@
+services:
+  quiet-pages:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: the-quiet-pages
+    ports:
+      - "${QUIET_PAGES_PORT:-8080}:8080"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

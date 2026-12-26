@@ -2,13 +2,15 @@
 
 ## Architectural Decisions
 
-### 1. Local-First Data & Encryption (`src/services/`)
-- **IndexedDB (`database.js`)**: Uses `idb` (`the-quiet-pages-db`, v1) with two object stores: `entries` (indexed by `entryDate`, `updatedAt`, `isBookmarked`) and `meta` (stores `coverTheme`, `passcodeSalt`, `passcodeVerifier`).
-- **Web Crypto (`encryption.js`)**:
-  - Passcodes are never stored. Verification uses a domain-separated PBKDF2-SHA256 verifier hash (`quiet-pages-verifier:<salt>`, 120,000 iterations) compared in constant time.
-  - The AES-GCM 256-bit `CryptoKey` is derived in-memory on unlock (`extractable: false`) and held only in React state inside `useDiary`. Locking the diary clears the key from memory.
-  - Note: In non-secure HTTP contexts (where `window.crypto.subtle` is unavailable), the app gracefully falls back to unencrypted local storage so local LAN testing still works; production deployments must serve over HTTPS or `localhost`.
-- **Sync-Ready Schema (`diaryStorage.js`)**: Every entry stores `id` (UUID), `entryDate` (`YYYY-MM-DD`), `createdAt`, `updatedAt`, `syncVersion`, and `isDeleted` outside the encrypted payload so future zero-knowledge sync engines can reconcile versions without reading plaintext.
+### 1. Key Hierarchy, Fail-Closed Encryption & Recovery (`src/services/`)
+- **IndexedDB (`database.js`)**: Uses `idb` (`the-quiet-pages-db`, v1) with `entries` and `meta` stores.
+- **2-Tier Key Hierarchy (`encryption.js`, `authService.js`)**:
+  - Random 256-bit AES-GCM `masterKey` encrypts all private entry fields (`title`, `content`, `botanicalAccent`, `isBookmarked`) with fresh 96-bit IVs per save.
+  - `masterKey` is independently wrapped (`crypto.subtle.wrapKey`) using PBKDF2-SHA256 (`210,000` iterations, `kdfVersion: 1`) from (a) the user's passcode (`wrappedMasterByPasscode`) and (b) a 160-bit Crockford Base32 recovery key (`wrappedMasterByRecovery`).
+  - Changing passcodes or rotating recovery keys rewraps `masterKey` without re-encrypting entries.
+- **Fail-Closed**: Plaintext fallback is completely removed. Missing Web Crypto (`!crypto.subtle`) or missing `masterKey` throws and blocks unlock/save.
+- **Browser Security Limitations**: Client-side progressive lockout (`authFailureState`) is a UI deterrent only and does not prevent offline brute-force against an exported IndexedDB/backup file; JavaScript cannot guarantee zeroing all memory copies upon lock.
+- **Encrypted Backup (`backupService.js`)**: Exports/validates/restores `.qpages.json` containing wrapped keys and encrypted entries only.
 
 ### 2. Page-Turning & Editable Content (`src/components/Diary/PageFlip.jsx`, `DiaryPage.jsx`)
 - `HTMLFlipBook` (`react-pageflip` v2.0.3) is wrapped in `PageFlip.jsx` with `disableFlipByClick={true}` and `clickEventForward={false}`.

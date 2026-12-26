@@ -40,3 +40,21 @@ export async function setMetaValue(key, value) {
   const db = await getDatabase();
   await db.put(STORES.META, { key, value, updatedAt: new Date().toISOString() });
 }
+
+export async function deleteMetaValue(key) {
+  const db = await getDatabase();
+  await db.delete(STORES.META, key);
+}
+
+/**
+ * Permanently erases all diary entries and cryptographic metadata.
+ */
+export async function eraseAllDatabaseData() {
+  const db = await getDatabase();
+  const tx = db.transaction([STORES.ENTRIES, STORES.META], 'readwrite');
+  await Promise.all([
+    tx.objectStore(STORES.ENTRIES).clear(),
+    tx.objectStore(STORES.META).clear(),
+    tx.done,
+  ]);
+}

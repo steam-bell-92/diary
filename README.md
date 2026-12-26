@@ -29,6 +29,59 @@ An immersive, private, local-first digital diary crafted with dark academia, ant
   npm test
   ```
 
+## Docker Deployment (Production)
+
+The Quiet Pages is packaged as a stateless, local-first static web application using a multi-stage `Dockerfile` (Node 22 Alpine builder → non-root `nginxinc/nginx-unprivileged:1.27-alpine` runtime). No diary data or encryption keys are ever stored inside the container.
+
+### Prerequisites
+
+- **Docker Engine** (24+) and **Docker Compose** v2 (`docker compose`)
+- `package-lock.json` present in the project root
+
+### Build, Start & Stop
+
+- **Build the image**:
+  ```bash
+  docker compose build
+  ```
+- **Start in detached mode**:
+  ```bash
+  docker compose up -d
+  ```
+  Then open `http://localhost:8080`.
+- **Stop and remove the container**:
+  ```bash
+  docker compose down
+  ```
+
+### Port Configuration
+
+Set `QUIET_PAGES_PORT` before starting to bind a different host port:
+```bash
+QUIET_PAGES_PORT=3000 docker compose up -d
+```
+
+### HTTPS Deployment (Required for Public Hosting)
+
+Browsers only expose `window.crypto.subtle` (Web Crypto API) in **secure contexts** (`https://` or `http://localhost`). If you deploy to a remote server or LAN IP over plain HTTP, The Quiet Pages will **refuse to unlock or store plaintext** (fail-closed).
+
+To serve publicly over HTTPS, place the container behind a TLS-terminating reverse proxy:
+
+- **Caddy** (automatic Let's Encrypt HTTPS):
+  ```caddyfile
+  diary.example.com {
+      reverse_proxy 127.0.0.1:8080
+  }
+  ```
+- **Nginx reverse proxy**: Proxy `https://diary.example.com` to `http://127.0.0.1:8080` with valid TLS certificates (`certbot`) and `Strict-Transport-Security`.
+- **Cloud platforms** (Cloudflare Tunnel, Fly.io, Railway, Render): Point the platform's HTTPS ingress to container port `8080`.
+
+### Docker Troubleshooting
+
+- **`"Secure Cryptography Unavailable"` in browser**: You are accessing a non-localhost IP over plain `http://`. Access via `http://localhost:8080` locally or put an HTTPS reverse proxy in front of the container.
+- **Port 8080 already in use**: Run `QUIET_PAGES_PORT=8081 docker compose up -d`.
+- **Healthcheck failing**: Inspect container logs with `docker compose logs quiet-pages` and test `curl -i http://localhost:8080/healthz`.
+
 ## Project Structure
 
 ```text
@@ -98,9 +151,12 @@ An immersive, private, local-first digital diary crafted with dark academia, ant
   - Full-text client-side search across titles, bodies, and dates.
   - Bookmark filter and monthly calendar view highlighting dates with entries (and allowing creation on any date).
   - Native `<dialog>` confirmation before deleting an entry.
-- **Local-First Storage & Encryption (`database.js`, `encryption.js`, `diaryStorage.js`)**:
-  - IndexedDB storage via `idb` with sync-ready metadata (`syncVersion`, `updatedAt`, `isDeleted`).
-  - Web Crypto API (`PBKDF2` SHA-256 + `AES-GCM` 256-bit) encrypting entry titles and contents in IndexedDB using an in-memory key derived from the user's passcode.
+- **Key Hierarchy & Fail-Closed Encryption (`encryption.js`, `authService.js`, `diaryStorage.js`)**:
+  - **Master Key**: A random 256-bit `AES-GCM` key encrypts all private entry fields (`title`, `content`, `botanicalAccent`, `isBookmarked`) with a fresh 96-bit IV per save.
+  - **Passcode & Recovery Wrapping**: The passcode (6+ chars/passphrase) and a 160-bit Crockford Base32 recovery key independently wrap the Master Key via versioned `PBKDF2-SHA256` (`210,000` iterations) + `AES-GCM`.
+  - **Fail-Closed**: If `window.crypto.subtle` is unavailable or no active key is unlocked, the app refuses to initialize, unlock, or save—never falling back to plaintext.
+  - **Rate Limiting & Session Protection**: Persisted progressive lockout delays after repeated failed attempts, configurable inactivity auto-lock, and optional automatic lock on browser tab switch (`visibilitychange`).
+  - **Recovery, Passcode Change & Encrypted Backup (`SecurityModal`, `backupService.js`)**: One-time recovery key setup with copy/download, recovery-key unlock, passcode change, recovery key rotation, destructive erase, and `.qpages.json` encrypted backup export/restore.
 - **PWA Foundation**: `manifest.webmanifest` and offline-first `sw.js` registered in production builds.
 
 ## Incomplete Functionality & Security Notes

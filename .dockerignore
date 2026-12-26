@@ -1,0 +1,16 @@
+node_modules
+dist
+.git
+.gitignore
+.env
+.env.*
+*.local
+*.log
+*.pem
+*.key
+*.crt
+*.qpages.json
+.vscode
+.idea
+README.md
+DEVELOPMENT_NOTES.md

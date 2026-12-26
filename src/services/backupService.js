@@ -1,0 +1,164 @@
+import { getDatabase, getMetaValue, STORES } from './database';
+
+export const BACKUP_FORMAT = 'the-quiet-pages-encrypted-backup';
+export const BACKUP_VERSION = 1;
+
+function isValidWrappedKey(obj) {
+  return Boolean(
+    obj &&
+      typeof obj.wrappedKey === 'string' &&
+      typeof obj.iv === 'string' &&
+      typeof obj.salt === 'string' &&
+      typeof obj.iterations === 'number'
+  );
+}
+
+/**
+ * Exports all encrypted diary records and key-wrapping metadata.
+ * Refuses to export any unencrypted records.
+ */
+export async function exportEncryptedBackup() {
+  const db = await getDatabase();
+  const [wrappedByPasscode, wrappedByRecovery, rawEntries] = await Promise.all([
+    getMetaValue('wrappedMasterByPasscode'),
+    getMetaValue('wrappedMasterByRecovery'),
+    db.getAll(STORES.ENTRIES),
+  ]);
+
+  if (!isValidWrappedKey(wrappedByPasscode) || !isValidWrappedKey(wrappedByRecovery)) {
+    throw new Error('Cannot export backup: cryptographic metadata is incomplete.');
+  }
+
+  const encryptedEntries = rawEntries
+    .filter((e) => !e.isDeleted)
+    .map((entry) => {
+      if (!entry.isEncrypted || !entry.ciphertext || !entry.iv) {
+        throw new Error('Refusing to export unencrypted or corrupted entry.');
+      }
+      return {
+        id: entry.id,
+        entryDate: entry.entryDate,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+        syncVersion: entry.syncVersion || 1,
+        isDeleted: false,
+        isEncrypted: true,
+        ciphertext: entry.ciphertext,
+        iv: entry.iv,
+      };
+    });
+
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    crypto: {
+      wrappedMasterByPasscode: wrappedByPasscode,
+      wrappedMasterByRecovery: wrappedByRecovery,
+    },
+    entries: encryptedEntries,
+  };
+}
+
+/**
+ * Validates backup structure, version, and cryptographic fields before import.
+ */
+export function validateEncryptedBackup(data) {
+  if (!data || typeof data !== 'object') {
+    return { valid: false, error: 'Backup file is not a valid JSON object.' };
+  }
+  if (data.format !== BACKUP_FORMAT) {
+    return { valid: false, error: 'Unrecognized backup format.' };
+  }
+  if (data.version !== BACKUP_VERSION) {
+    return {
+      valid: false,
+      error: `Unsupported backup version (${String(data.version)}).`,
+    };
+  }
+  if (
+    !data.crypto ||
+    !isValidWrappedKey(data.crypto.wrappedMasterByPasscode) ||
+    !isValidWrappedKey(data.crypto.wrappedMasterByRecovery)
+  ) {
+    return { valid: false, error: 'Backup is missing valid encryption key metadata.' };
+  }
+  if (!Array.isArray(data.entries)) {
+    return { valid: false, error: 'Backup entries list is invalid.' };
+  }
+
+  for (const entry of data.entries) {
+    if (
+      !entry ||
+      typeof entry.id !== 'string' ||
+      typeof entry.entryDate !== 'string' ||
+      entry.isEncrypted !== true ||
+      typeof entry.ciphertext !== 'string' ||
+      typeof entry.iv !== 'string'
+    ) {
+      return {
+        valid: false,
+        error: 'Backup contains corrupted or unencrypted entry records.',
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    summary: {
+      entryCount: data.entries.length,
+      exportedAt: data.exportedAt || null,
+    },
+  };
+}
+
+/**
+ * Replaces current IndexedDB entries and cryptographic metadata with the validated backup.
+ * Caller must obtain explicit user confirmation before invoking this.
+ */
+export async function restoreEncryptedBackup(data) {
+  const check = validateEncryptedBackup(data);
+  if (!check.valid) {
+    throw new Error(check.error);
+  }
+
+  const db = await getDatabase();
+  const tx = db.transaction([STORES.ENTRIES, STORES.META], 'readwrite');
+  const entryStore = tx.objectStore(STORES.ENTRIES);
+  const metaStore = tx.objectStore(STORES.META);
+
+  await entryStore.clear();
+  for (const entry of data.entries) {
+    await entryStore.put({
+      id: entry.id,
+      entryDate: entry.entryDate,
+      createdAt: entry.createdAt || new Date().toISOString(),
+      updatedAt: entry.updatedAt || new Date().toISOString(),
+      syncVersion: entry.syncVersion || 1,
+      isDeleted: false,
+      isEncrypted: true,
+      ciphertext: entry.ciphertext,
+      iv: entry.iv,
+    });
+  }
+
+  const now = new Date().toISOString();
+  await metaStore.put({
+    key: 'wrappedMasterByPasscode',
+    value: data.crypto.wrappedMasterByPasscode,
+    updatedAt: now,
+  });
+  await metaStore.put({
+    key: 'wrappedMasterByRecovery',
+    value: data.crypto.wrappedMasterByRecovery,
+    updatedAt: now,
+  });
+  await metaStore.put({
+    key: 'authFailureState',
+    value: { count: 0, lockedUntil: 0 },
+    updatedAt: now,
+  });
+
+  await tx.done;
+  return check.summary;
+}

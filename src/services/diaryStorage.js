@@ -1,5 +1,9 @@
 import { getDatabase, STORES } from './database';
-import { encryptPayload, decryptPayload } from './encryption';
+import {
+  assertWebCryptoAvailable,
+  encryptPayload,
+  decryptPayload,
+} from './encryption';
 
 export const BOTANICAL_ACCENTS = ['fern', 'lavender', 'rose', 'ginkgo', 'none'];
 
@@ -25,8 +29,8 @@ export function formatDisplayDate(isoDate) {
 export function createBlankEntry(overrides = {}) {
   const now = new Date().toISOString();
   const id =
-    typeof crypto !== 'undefined' && crypto.randomUUID
-      ? crypto.randomUUID()
+    typeof globalThis.crypto !== 'undefined' && globalThis.crypto.randomUUID
+      ? globalThis.crypto.randomUUID()
       : `entry-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
   return {
@@ -45,56 +49,60 @@ export function createBlankEntry(overrides = {}) {
 
 /**
  * Persists a diary entry to IndexedDB.
- * When a Web Crypto key is present, title & content are encrypted with AES-GCM before storage.
- * Sync-ready metadata (id, entryDate, updatedAt, syncVersion) remains indexed for future sync.
+ * Fail-closed: refuses to save without Web Crypto and an active masterKey.
+ * All private fields (title, content, botanicalAccent, isBookmarked) are encrypted.
  */
-export async function saveEntry(entry, cryptoKey) {
+export async function saveEntry(entry, masterKey) {
+  assertWebCryptoAvailable();
+  if (!masterKey) {
+    throw new Error('Diary is sealed. Cannot save private entry without an active key.');
+  }
+
   const db = await getDatabase();
   const now = new Date().toISOString();
   const nextVersion = (entry.syncVersion || 0) + 1;
 
-  const baseRecord = {
+  const { ciphertext, iv } = await encryptPayload(
+    {
+      title: entry.title || '',
+      content: entry.content || '',
+      botanicalAccent: entry.botanicalAccent || 'fern',
+      isBookmarked: Boolean(entry.isBookmarked),
+    },
+    masterKey
+  );
+
+  const encryptedRecord = {
     id: entry.id,
     entryDate: entry.entryDate,
-    botanicalAccent: entry.botanicalAccent || 'fern',
-    isBookmarked: entry.isBookmarked ? 1 : 0,
     createdAt: entry.createdAt || now,
     updatedAt: now,
     syncVersion: nextVersion,
     isDeleted: false,
+    isEncrypted: true,
+    ciphertext,
+    iv,
   };
 
-  if (cryptoKey) {
-    const { ciphertext, iv } = await encryptPayload(
-      { title: entry.title || '', content: entry.content || '' },
-      cryptoKey
-    );
-    await db.put(STORES.ENTRIES, {
-      ...baseRecord,
-      isEncrypted: true,
-      ciphertext,
-      iv,
-    });
-  } else {
-    await db.put(STORES.ENTRIES, {
-      ...baseRecord,
-      isEncrypted: false,
-      title: entry.title || '',
-      content: entry.content || '',
-    });
-  }
+  await db.put(STORES.ENTRIES, encryptedRecord);
 
   return {
     ...entry,
-    ...baseRecord,
-    isBookmarked: Boolean(baseRecord.isBookmarked),
+    ...encryptedRecord,
+    isBookmarked: Boolean(entry.isBookmarked),
   };
 }
 
 /**
- * Loads all non-deleted entries from IndexedDB, decrypting any encrypted records in memory.
+ * Loads all non-deleted entries from IndexedDB, decrypting them in memory.
+ * Fail-closed: refuses to load without an active masterKey and never falls back to plaintext.
  */
-export async function loadAllEntries(cryptoKey) {
+export async function loadAllEntries(masterKey) {
+  assertWebCryptoAvailable();
+  if (!masterKey) {
+    throw new Error('Diary is sealed. Cannot read entries without an active key.');
+  }
+
   const db = await getDatabase();
   const rawRecords = await db.getAll(STORES.ENTRIES);
 
@@ -102,43 +110,55 @@ export async function loadAllEntries(cryptoKey) {
     rawRecords
       .filter((record) => !record.isDeleted)
       .map(async (record) => {
-        let title = record.title || '';
-        let content = record.content || '';
-        let decryptionFailed = false;
-
-        if (record.isEncrypted) {
-          if (cryptoKey && record.ciphertext && record.iv) {
-            try {
-              const decrypted = await decryptPayload(record.ciphertext, record.iv, cryptoKey);
-              title = decrypted.title || '';
-              content = decrypted.content || '';
-            } catch {
-              decryptionFailed = true;
-              title = 'Sealed Page';
-              content = '';
-            }
-          } else {
-            decryptionFailed = true;
-          }
+        if (!record.isEncrypted || !record.ciphertext || !record.iv) {
+          return {
+            id: record.id,
+            entryDate: record.entryDate || formatLocalDateISO(),
+            title: 'Corrupted or Unencrypted Page',
+            content: '',
+            botanicalAccent: 'none',
+            isBookmarked: false,
+            createdAt: record.createdAt || '',
+            updatedAt: record.updatedAt || '',
+            syncVersion: record.syncVersion || 1,
+            isEncrypted: false,
+            decryptionFailed: true,
+          };
         }
 
-        return {
-          id: record.id,
-          entryDate: record.entryDate,
-          title,
-          content,
-          botanicalAccent: record.botanicalAccent || 'fern',
-          isBookmarked: Boolean(record.isBookmarked),
-          createdAt: record.createdAt,
-          updatedAt: record.updatedAt,
-          syncVersion: record.syncVersion || 1,
-          isEncrypted: Boolean(record.isEncrypted),
-          decryptionFailed,
-        };
+        try {
+          const decrypted = await decryptPayload(record.ciphertext, record.iv, masterKey);
+          return {
+            id: record.id,
+            entryDate: record.entryDate,
+            title: decrypted.title || '',
+            content: decrypted.content || '',
+            botanicalAccent: decrypted.botanicalAccent || 'fern',
+            isBookmarked: Boolean(decrypted.isBookmarked),
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+            syncVersion: record.syncVersion || 1,
+            isEncrypted: true,
+            decryptionFailed: false,
+          };
+        } catch {
+          return {
+            id: record.id,
+            entryDate: record.entryDate || formatLocalDateISO(),
+            title: 'Sealed Page (Unable to Decrypt)',
+            content: '',
+            botanicalAccent: 'none',
+            isBookmarked: false,
+            createdAt: record.createdAt || '',
+            updatedAt: record.updatedAt || '',
+            syncVersion: record.syncVersion || 1,
+            isEncrypted: true,
+            decryptionFailed: true,
+          };
+        }
       })
   );
 
-  // Sort chronologically (oldest first so turning pages forward moves through time)
   return hydrated.sort((a, b) => {
     if (a.entryDate !== b.entryDate) {
       return a.entryDate.localeCompare(b.entryDate);
@@ -152,8 +172,8 @@ export async function deleteEntryById(id) {
   await db.delete(STORES.ENTRIES, id);
 }
 
-export async function seedWelcomeEntryIfEmpty(cryptoKey) {
-  const existing = await loadAllEntries(cryptoKey);
+export async function seedWelcomeEntryIfEmpty(masterKey) {
+  const existing = await loadAllEntries(masterKey);
   if (existing.length > 0) {
     return existing;
   }
@@ -166,6 +186,6 @@ export async function seedWelcomeEntryIfEmpty(cryptoKey) {
     isBookmarked: true,
   });
 
-  const saved = await saveEntry(welcomeEntry, cryptoKey);
+  const saved = await saveEntry(welcomeEntry, masterKey);
   return [saved];
 }

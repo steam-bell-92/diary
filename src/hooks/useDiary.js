@@ -1,12 +1,16 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getMetaValue, setMetaValue } from '../services/database';
+import { isWebCryptoAvailable } from '../services/encryption';
 import {
-  isWebCryptoAvailable,
-  generateSalt,
-  deriveKeyFromPasscode,
-  hashPasscode,
-  constantTimeEqual,
-} from '../services/encryption';
+  isSecurityInitialized,
+  getAuthLockoutState,
+  initializeDiarySecurity,
+  authenticateWithPasscode,
+  recoverWithRecoveryKey,
+  changePasscode,
+  rotateRecoveryKey,
+  eraseDiaryAndReset,
+} from '../services/authService';
 
 export const INACTIVITY_OPTIONS = [
   { label: '1 min', value: 1 },
@@ -17,17 +21,21 @@ export const INACTIVITY_OPTIONS = [
 ];
 
 /**
- * Manages the diary's lifecycle ('desk' -> 'unlocking' -> 'opening' -> 'open' -> 'closing' -> 'desk'),
- * in-memory Web Crypto key, cover theme, configurable inactivity auto-lock,
- * responsive breakpoint, and optional ambient visual/audio atmosphere.
+ * Manages diary lifecycle, fail-closed Web Crypto authentication,
+ * recovery key setup/rotation, passcode changes, inactivity & tab-hide locking,
+ * and ambient atmosphere.
  */
 export function useDiary() {
-  const [viewState, setViewState] = useState('desk');
-  const [coverTheme, setCoverTheme] = useState('walnut'); // 'walnut' | 'forest'
+  const [webCryptoSupported] = useState(() => isWebCryptoAvailable());
+  const [viewState, setViewState] = useState('desk'); // 'desk' | 'unlocking' | 'opening' | 'open' | 'closing'
+  const [coverTheme, setCoverTheme] = useState('walnut');
   const [hasPasscode, setHasPasscode] = useState(false);
   const [metaLoaded, setMetaLoaded] = useState(false);
   const [cryptoKey, setCryptoKey] = useState(null);
+  const [pendingRecoveryKey, setPendingRecoveryKey] = useState(null);
+  const [lockedUntil, setLockedUntil] = useState(0);
   const [inactivityMinutes, setInactivityMinutes] = useState(15);
+  const [lockOnTabHide, setLockOnTabHide] = useState(true);
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 820 : false
   );
@@ -43,35 +51,39 @@ export function useDiary() {
   const closeTimerRef = useRef(null);
   const openTimerRef = useRef(null);
 
-  // Load non-sensitive metadata from IndexedDB
+  const refreshSecurityMeta = useCallback(async () => {
+    const [storedTheme, initialized, lockout, storedTimeout, storedTabHide] =
+      await Promise.all([
+        getMetaValue('coverTheme'),
+        isSecurityInitialized(),
+        getAuthLockoutState(),
+        getMetaValue('inactivityMinutes'),
+        getMetaValue('lockOnTabHide'),
+      ]);
+
+    if (storedTheme === 'walnut' || storedTheme === 'forest') {
+      setCoverTheme(storedTheme);
+    }
+    setHasPasscode(initialized);
+    setLockedUntil(lockout.lockedUntil || 0);
+    if (typeof storedTimeout === 'number') {
+      setInactivityMinutes(storedTimeout);
+    }
+    if (typeof storedTabHide === 'boolean') {
+      setLockOnTabHide(storedTabHide);
+    }
+  }, []);
+
   useEffect(() => {
     let mounted = true;
-    async function loadMeta() {
-      try {
-        const [storedTheme, verifier, storedTimeout] = await Promise.all([
-          getMetaValue('coverTheme'),
-          getMetaValue('passcodeVerifier'),
-          getMetaValue('inactivityMinutes'),
-        ]);
-        if (!mounted) return;
-        if (storedTheme === 'walnut' || storedTheme === 'forest') {
-          setCoverTheme(storedTheme);
-        }
-        setHasPasscode(Boolean(verifier));
-        if (typeof storedTimeout === 'number') {
-          setInactivityMinutes(storedTimeout);
-        }
-      } finally {
-        if (mounted) setMetaLoaded(true);
-      }
-    }
-    loadMeta();
+    refreshSecurityMeta().finally(() => {
+      if (mounted) setMetaLoaded(true);
+    });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [refreshSecurityMeta]);
 
-  // Responsive viewport listener
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 820px)');
     const handleChange = (e) => setIsMobile(e.matches);
@@ -80,7 +92,6 @@ export function useDiary() {
     return () => mq.removeEventListener('change', handleChange);
   }, []);
 
-  // Clean up Web Audio & transition timers on unmount
   useEffect(() => {
     return () => {
       if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
@@ -97,8 +108,12 @@ export function useDiary() {
   }, []);
 
   const cancelUnlock = useCallback(() => {
-    setViewState('desk');
-  }, []);
+    // Do not leave partial recovery state or key if user cancels
+    if (!pendingRecoveryKey) {
+      setCryptoKey(null);
+      setViewState('desk');
+    }
+  }, [pendingRecoveryKey]);
 
   const beginOpeningAnimation = useCallback(() => {
     if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
@@ -108,78 +123,105 @@ export function useDiary() {
     }, 920);
   }, []);
 
-  const setupPasscode = useCallback(
-    async (passcode) => {
-      if (!passcode || passcode.trim().length < 4) {
-        return { ok: false, error: 'Please choose a passcode of at least 4 characters.' };
+  const setupPasscode = useCallback(async (passcode) => {
+    try {
+      const result = await initializeDiarySecurity(passcode);
+      if (!result.ok) {
+        return result;
       }
+      setHasPasscode(true);
+      setCryptoKey(result.masterKey);
+      setPendingRecoveryKey(result.recoveryKey);
+      setLockedUntil(0);
+      return { ok: true, recoveryKey: result.recoveryKey };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Secure initialization failed.' };
+    }
+  }, []);
 
-      if (!isWebCryptoAvailable()) {
-        setHasPasscode(true);
-        setCryptoKey(null);
+  const confirmRecoverySaved = useCallback(() => {
+    setPendingRecoveryKey(null);
+    beginOpeningAnimation();
+  }, [beginOpeningAnimation]);
+
+  const unlockWithPasscode = useCallback(
+    async (passcode) => {
+      try {
+        const result = await authenticateWithPasscode(passcode);
+        if (!result.ok) {
+          if (result.lockedUntil) setLockedUntil(result.lockedUntil);
+          return result;
+        }
+        setLockedUntil(0);
+        setCryptoKey(result.masterKey);
         beginOpeningAnimation();
         return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'Unable to unseal diary.' };
       }
-
-      const salt = generateSalt();
-      const [verifier, key] = await Promise.all([
-        hashPasscode(passcode, salt),
-        deriveKeyFromPasscode(passcode, salt),
-      ]);
-
-      await Promise.all([
-        setMetaValue('passcodeSalt', salt),
-        setMetaValue('passcodeVerifier', verifier),
-      ]);
-
-      setHasPasscode(true);
-      setCryptoKey(key);
-      beginOpeningAnimation();
-      return { ok: true };
     },
     [beginOpeningAnimation]
   );
 
-  const unlockWithPasscode = useCallback(
-    async (passcode) => {
-      if (!passcode) {
-        return { ok: false, error: 'Please enter your passcode.' };
-      }
-
-      if (!isWebCryptoAvailable()) {
+  const recoverDiary = useCallback(
+    async (recoveryKeyInput, newPasscode) => {
+      try {
+        const result = await recoverWithRecoveryKey(recoveryKeyInput, newPasscode);
+        if (!result.ok) {
+          if (result.lockedUntil) setLockedUntil(result.lockedUntil);
+          return result;
+        }
+        setLockedUntil(0);
+        setCryptoKey(result.masterKey);
         beginOpeningAnimation();
         return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'Recovery failed.' };
       }
-
-      const [salt, storedVerifier] = await Promise.all([
-        getMetaValue('passcodeSalt'),
-        getMetaValue('passcodeVerifier'),
-      ]);
-
-      if (!salt || !storedVerifier) {
-        return setupPasscode(passcode);
-      }
-
-      const candidateVerifier = await hashPasscode(passcode, salt);
-      if (!constantTimeEqual(candidateVerifier, storedVerifier)) {
-        return { ok: false, error: 'The clasp did not yield. Please check your passcode.' };
-      }
-
-      const key = await deriveKeyFromPasscode(passcode, salt);
-      setCryptoKey(key);
-      beginOpeningAnimation();
-      return { ok: true };
     },
-    [beginOpeningAnimation, setupPasscode]
+    [beginOpeningAnimation]
   );
 
-  const lockDiary = useCallback(() => {
+  const handleChangePasscode = useCallback(async (currentPasscode, newPasscode) => {
+    try {
+      const result = await changePasscode(currentPasscode, newPasscode);
+      if (!result.ok) return result;
+      setCryptoKey(result.masterKey);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not update passcode.' };
+    }
+  }, []);
+
+  const handleRotateRecoveryKey = useCallback(async (currentPasscode) => {
+    try {
+      return await rotateRecoveryKey(currentPasscode);
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not rotate recovery key.' };
+    }
+  }, []);
+
+  const lockDiary = useCallback((immediate = false) => {
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     setCryptoKey(null);
+    setPendingRecoveryKey(null);
+    if (immediate) {
+      setViewState('desk');
+      return;
+    }
     setViewState('closing');
     closeTimerRef.current = window.setTimeout(() => {
       setViewState('desk');
     }, 820);
+  }, []);
+
+  const handleEraseDiary = useCallback(async () => {
+    await eraseDiaryAndReset();
+    setCryptoKey(null);
+    setPendingRecoveryKey(null);
+    setHasPasscode(false);
+    setLockedUntil(0);
+    setViewState('desk');
   }, []);
 
   const updateInactivityMinutes = useCallback(async (minutes) => {
@@ -187,6 +229,12 @@ export function useDiary() {
     setInactivityMinutes(numeric);
     await setMetaValue('inactivityMinutes', numeric);
   }, []);
+
+  const toggleLockOnTabHide = useCallback(async () => {
+    const next = !lockOnTabHide;
+    setLockOnTabHide(next);
+    await setMetaValue('lockOnTabHide', next);
+  }, [lockOnTabHide]);
 
   const toggleCoverTheme = useCallback(async () => {
     const next = coverTheme === 'walnut' ? 'forest' : 'walnut';
@@ -251,21 +299,32 @@ export function useDiary() {
   }, []);
 
   return {
+    webCryptoSupported,
     viewState,
     coverTheme,
     hasPasscode,
     metaLoaded,
     cryptoKey,
+    pendingRecoveryKey,
+    lockedUntil,
     inactivityMinutes,
+    lockOnTabHide,
     isMobile,
     ambientEnabled,
     soundEnabled,
     focusDiary,
     cancelUnlock,
     setupPasscode,
+    confirmRecoverySaved,
     unlockWithPasscode,
+    recoverDiary,
+    handleChangePasscode,
+    handleRotateRecoveryKey,
     lockDiary,
+    handleEraseDiary,
+    refreshSecurityMeta,
     updateInactivityMinutes,
+    toggleLockOnTabHide,
     toggleCoverTheme,
     toggleAmbient,
     toggleSound,

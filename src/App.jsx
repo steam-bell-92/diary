@@ -7,20 +7,31 @@ import { useEntries } from './hooks/useEntries';
 
 export default function App() {
   const {
+    webCryptoSupported,
     viewState,
     coverTheme,
     hasPasscode,
     cryptoKey,
+    pendingRecoveryKey,
+    lockedUntil,
     inactivityMinutes,
+    lockOnTabHide,
     isMobile,
     ambientEnabled,
     soundEnabled,
     focusDiary,
     cancelUnlock,
     setupPasscode,
+    confirmRecoverySaved,
     unlockWithPasscode,
+    recoverDiary,
+    handleChangePasscode,
+    handleRotateRecoveryKey,
     lockDiary,
+    handleEraseDiary,
+    refreshSecurityMeta,
     updateInactivityMinutes,
+    toggleLockOnTabHide,
     toggleCoverTheme,
     toggleAmbient,
     toggleSound,
@@ -57,8 +68,16 @@ export default function App() {
           />
           <LockScreen
             isOpen={viewState === 'unlocking'}
+            webCryptoSupported={webCryptoSupported}
             hasPasscode={hasPasscode}
-            onSubmitPasscode={hasPasscode ? unlockWithPasscode : setupPasscode}
+            pendingRecoveryKey={pendingRecoveryKey}
+            lockedUntil={lockedUntil}
+            onSetupPasscode={setupPasscode}
+            onConfirmRecoverySaved={confirmRecoverySaved}
+            onUnlockPasscode={unlockWithPasscode}
+            onRecoverDiary={recoverDiary}
+            onEraseDiary={handleEraseDiary}
+            onBackupRestored={refreshSecurityMeta}
             onCancel={cancelUnlock}
           />
         </>
@@ -69,6 +88,7 @@ export default function App() {
           ambientEnabled={ambientEnabled}
           soundEnabled={soundEnabled}
           inactivityMinutes={inactivityMinutes}
+          lockOnTabHide={lockOnTabHide}
           entries={entries}
           loading={loading}
           saveStatus={saveStatus}
@@ -79,7 +99,11 @@ export default function App() {
           onDeleteEntry={deleteEntry}
           onFlushSaves={flushAllSaves}
           onLockDiary={lockDiary}
+          onChangePasscode={handleChangePasscode}
+          onRotateRecoveryKey={handleRotateRecoveryKey}
           onUpdateInactivityMinutes={updateInactivityMinutes}
+          onToggleLockOnTabHide={toggleLockOnTabHide}
+          onEraseDiary={handleEraseDiary}
           onToggleAmbient={toggleAmbient}
           onToggleSound={toggleSound}
         />
