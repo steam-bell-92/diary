@@ -1,0 +1,104 @@
+.qp-calendar {
+  padding: 0.75rem;
+  border: 1px solid rgba(92, 70, 49, 0.25);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 250, 239, 0.45);
+}
+
+.qp-calendar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.65rem;
+}
+
+.qp-cal-month {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.qp-cal-nav-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(92, 70, 49, 0.25);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink);
+}
+
+.qp-cal-nav-btn:hover {
+  background: rgba(177, 138, 80, 0.2);
+}
+
+.qp-cal-weekdays,
+.qp-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.25rem;
+  text-align: center;
+}
+
+.qp-cal-weekdays {
+  margin-bottom: 0.35rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+}
+
+.qp-cal-empty {
+  height: 36px;
+}
+
+.qp-cal-day {
+  position: relative;
+  height: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+
+.qp-cal-day:hover {
+  background: rgba(177, 138, 80, 0.2);
+}
+
+.qp-cal-day.has-entry {
+  font-weight: 600;
+  background: rgba(177, 138, 80, 0.16);
+  border-color: rgba(177, 138, 80, 0.35);
+}
+
+.qp-cal-day.is-today {
+  border-color: var(--color-wax);
+}
+
+.qp-cal-dot {
+  position: absolute;
+  bottom: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-wax);
+}
+
+.qp-cal-legend {
+  margin: 0.65rem 0 0;
+  font-size: 0.78rem;
+  font-style: italic;
+  color: var(--color-ink-soft);
+  text-align: center;
+}

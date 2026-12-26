@@ -1,0 +1,129 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background-color: var(--color-walnut-deep);
+  color: var(--color-parchment);
+  overflow-x: hidden;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:where(a:any-link, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-gold-bright);
+  outline-offset: 3px;
+}
+
+/* Native <dialog> scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(16, 11, 7, 0.72);
+  backdrop-filter: blur(3px);
+}
+
+/* Subtle antique scrollbars for parchment & drawers */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(57, 42, 26, 0.08);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(177, 138, 80, 0.42);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(177, 138, 80, 0.65);
+}
+
+/* Confirmation dialog styling */
+.qp-confirm-dialog {
+  border: 1px solid var(--color-gold-muted);
+  border-radius: var(--radius-md);
+  background: linear-gradient(165deg, var(--color-parchment) 0%, var(--color-aged-paper) 100%);
+  color: var(--color-ink);
+  padding: 1.5rem 1.75rem;
+  max-width: min(92vw, 420px);
+  box-shadow: var(--shadow-panel);
+}
+
+.qp-confirm-dialog h1 {
+  margin: 0 0 0.5rem;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  color: var(--color-ink);
+}
+
+.qp-confirm-dialog p {
+  margin: 0 0 1.25rem;
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  color: var(--color-ink-soft);
+  line-height: 1.5;
+}
+
+.qp-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.qp-btn-secondary {
+  background: transparent;
+  border: 1px solid var(--color-ink-soft);
+  color: var(--color-ink);
+  padding: 0.5rem 1.1rem;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-ui);
+  transition: background-color var(--duration-fast) ease;
+}
+
+.qp-btn-secondary:hover {
+  background: rgba(57, 42, 26, 0.08);
+}
+
+.qp-btn-danger {
+  background: var(--color-wax);
+  border: 1px solid var(--color-wax-dark);
+  color: var(--color-parchment);
+  padding: 0.5rem 1.1rem;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-ui);
+  transition: background-color var(--duration-fast) ease;
+}
+
+.qp-btn-danger:hover {
+  background: var(--color-wax-dark);
+}

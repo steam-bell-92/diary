@@ -1,0 +1,54 @@
+:root {
+  /* Core Palette — The Quiet Pages */
+  --color-walnut: #34271f;
+  --color-walnut-deep: #241a14;
+  --color-walnut-light: #46352b;
+  --color-leather: #59402f;
+  --color-leather-dark: #432f21;
+  --color-parchment: #e9ddc5;
+  --color-aged-paper: #d9c9a8;
+  --color-aged-paper-edge: #c7b48e;
+  --color-forest: #344435;
+  --color-forest-dark: #253126;
+  --color-gold: #b18a50;
+  --color-gold-bright: #cfa86a;
+  --color-gold-muted: #8b6a3b;
+  --color-ink: #392a1a;
+  --color-ink-soft: #5c4631;
+  --color-floral: #a58c83;
+  --color-candle: #f4c77b;
+  --color-candle-glow: rgba(244, 199, 123, 0.22);
+  --color-wax: #7a2e28;
+  --color-wax-dark: #571f1b;
+
+  /* Typography */
+  --font-display: 'IM Fell English', 'Cormorant Garamond', Georgia, serif;
+  --font-serif: 'Cormorant Garamond', Georgia, serif;
+  --font-ui: 'Crimson Pro', Georgia, serif;
+  --font-handwriting: 'Caveat', 'Cormorant Garamond', cursive, serif;
+
+  /* Elevation & Shadows */
+  --shadow-book: 0 28px 60px rgba(10, 6, 3, 0.72), 0 10px 24px rgba(10, 6, 3, 0.52);
+  --shadow-page: 0 4px 18px rgba(28, 18, 10, 0.25);
+  --shadow-panel: 0 18px 46px rgba(12, 8, 4, 0.65);
+
+  /* Radii & Spacing */
+  --radius-book: 10px;
+  --radius-page: 4px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+
+  /* Transitions */
+  --ease-cinematic: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-slow: 650ms;
+  --duration-medium: 320ms;
+  --duration-fast: 180ms;
+
+  /* Z-index layers */
+  --z-desk: 1;
+  --z-ambient: 5;
+  --z-book: 10;
+  --z-toolbar: 20;
+  --z-overlay: 30;
+  --z-dialog: 50;
+}

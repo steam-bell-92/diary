@@ -1,0 +1,123 @@
+.qp-ambient {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-ambient);
+  overflow: hidden;
+}
+
+.qp-candle-aura {
+  position: absolute;
+  top: -12%;
+  left: -8%;
+  width: 56vw;
+  height: 56vw;
+  max-width: 720px;
+  max-height: 720px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(244, 199, 123, 0.19) 0%,
+    rgba(177, 138, 80, 0.08) 38%,
+    rgba(52, 39, 31, 0) 72%
+  );
+  transform-origin: center;
+  opacity: 0.85;
+}
+
+.qp-ambient.is-active .qp-candle-aura {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: qpCandleBreath 6.5s ease-in-out infinite alternate;
+  }
+}
+
+.qp-dust-layer,
+.qp-firefly-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.qp-dust-mote {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(233, 221, 197, 0.34);
+  box-shadow: 0 0 6px rgba(244, 199, 123, 0.28);
+  opacity: 0;
+}
+
+.qp-ambient.is-active .qp-dust-mote {
+  @media (prefers-reduced-motion: no-preference) {
+    animation-name: qpDustDrift;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+  }
+}
+
+.qp-firefly {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgba(244, 199, 123, 0.72);
+  box-shadow: 0 0 12px 3px rgba(244, 199, 123, 0.36);
+  opacity: 0;
+}
+
+.qp-ambient.is-active .qp-firefly {
+  @media (prefers-reduced-motion: no-preference) {
+    animation-name: qpFireflyFloat;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+  }
+}
+
+@keyframes qpCandleBreath {
+  0% {
+    opacity: 0.76;
+    transform: scale(0.97) translate3d(0, 0, 0);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.02) translate3d(6px, 3px, 0);
+  }
+  100% {
+    opacity: 0.82;
+    transform: scale(0.99) translate3d(-4px, 5px, 0);
+  }
+}
+
+@keyframes qpDustDrift {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  25% {
+    opacity: 0.48;
+  }
+  75% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(18px, -36px, 0);
+  }
+}
+
+@keyframes qpFireflyFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.8);
+  }
+  30% {
+    opacity: 0.65;
+    transform: translate3d(14px, -16px, 0) scale(1.1);
+  }
+  65% {
+    opacity: 0.25;
+    transform: translate3d(-10px, -28px, 0) scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(6px, -6px, 0) scale(0.8);
+  }
+}
