@@ -250,8 +250,16 @@ export class SupabaseCloudBackend {
       p_limit: limit,
     });
     const rows = Array.isArray(data) ? data : data?.revisions || [];
+    // The SQL function returns a row set (no epoch column). Read the account's
+    // current epoch through the read-own RLS policy so the engine can detect a
+    // newer key epoch even when there are no rows to pull yet.
+    let keyEpoch = Array.isArray(data) ? undefined : data?.keyEpoch;
+    if (keyEpoch === undefined || keyEpoch === null) {
+      const account = await this.getAccountKey();
+      keyEpoch = account ? account.keyEpoch : undefined;
+    }
     return {
-      keyEpoch: Array.isArray(data) ? undefined : data?.keyEpoch,
+      keyEpoch,
       revisions: rows.map((row) => ({
         id: row.id,
         recordId: row.record_id,

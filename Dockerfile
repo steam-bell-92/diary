@@ -10,6 +10,13 @@ COPY index.html vite.config.js ./
 COPY public ./public
 COPY src ./src
 
+# Optional browser-safe cloud configuration. Empty values produce a local-only
+# build. NEVER pass service-role/secret keys as build arguments.
+ARG VITE_SUPABASE_URL=""
+ARG VITE_SUPABASE_PUBLISHABLE_KEY=""
+ENV VITE_SUPABASE_URL=${VITE_SUPABASE_URL} \
+    VITE_SUPABASE_PUBLISHABLE_KEY=${VITE_SUPABASE_PUBLISHABLE_KEY}
+
 RUN npm run build
 
 # Stage 2: Serve static bundle with non-root Nginx

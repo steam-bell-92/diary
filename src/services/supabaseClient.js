@@ -12,8 +12,8 @@ export function getSupabaseConfig() {
   const env = import.meta.env || {};
   const url = String(env.VITE_SUPABASE_URL || '').trim();
   const anonKey = String(
-    env.VITE_SUPABASE_ANON_KEY ||
-      env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      env.VITE_SUPABASE_ANON_KEY ||
       ''
   ).trim();
   return {

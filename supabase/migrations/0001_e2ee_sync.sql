@@ -237,18 +237,29 @@ begin
     if v_device.public_key_jwk <> p_public_key_jwk then
       raise exception 'Device public key does not match its registration.';
     end if;
-    -- A pending pairing device can explicitly switch to recovery-key enrollment;
-    -- possessing a Google session still never decrypts the diary.
-    update public.devices
-    set name = left(coalesce(nullif(trim(p_name), ''), v_device.name), 80),
-        platform = coalesce(nullif(trim(p_platform), ''), v_device.platform),
-        status = 'active',
-        key_epoch = coalesce(
-          (select key_epoch from public.diary_accounts where user_id = v_uid), 0
-        ),
-        last_sync_at = now()
-    where id = p_device_id
-    returning * into v_device;
+    if v_device.status = 'pending' then
+      -- A pending pairing device can explicitly switch to recovery-key
+      -- enrollment; possessing a Google session still never decrypts the diary.
+      update public.devices
+      set name = left(coalesce(nullif(trim(p_name), ''), v_device.name), 80),
+          platform = coalesce(nullif(trim(p_platform), ''), v_device.platform),
+          status = 'active',
+          key_epoch = coalesce(
+            (select key_epoch from public.diary_accounts where user_id = v_uid), 0
+          ),
+          last_sync_at = now()
+      where id = p_device_id
+      returning * into v_device;
+    else
+      -- An active device keeps its recorded key epoch: re-registering must not
+      -- promote a stale device to the account's current epoch without fresh
+      -- pairing or recovery-key enrollment.
+      update public.devices
+      set name = left(coalesce(nullif(trim(p_name), ''), v_device.name), 80),
+          platform = coalesce(nullif(trim(p_platform), ''), v_device.platform)
+      where id = p_device_id
+      returning * into v_device;
+    end if;
     return jsonb_build_object('id', v_device.id, 'status', v_device.status);
   end if;
 
@@ -298,6 +309,9 @@ begin
     values (v_uid, 0, p_recovery_envelope)
     returning * into v_account;
   else
+    if v_device.key_epoch <> v_account.key_epoch then
+      raise exception 'Device key epoch is stale; this device must re-enroll or rotate.';
+    end if;
     if coalesce(p_key_epoch, -1) <> v_account.key_epoch then
       raise exception 'Key epoch does not match the current cloud account.';
     end if;
@@ -337,6 +351,9 @@ begin
   where user_id = v_uid for update;
   if not found then
     raise exception 'Cloud diary account is not initialized.';
+  end if;
+  if v_device.key_epoch <> v_account.key_epoch then
+    raise exception 'Device key epoch is stale; this device must re-enroll or rotate.';
   end if;
   if v_account.key_epoch <> p_expected_key_epoch then
     raise exception 'Cloud key epoch changed on another device. Synchronize first.';
@@ -397,7 +414,18 @@ as $$
 declare
   v_device public.devices;
 begin
-  v_device := public._require_active_device(p_device_id);
+  if auth.uid() is null then raise exception 'Not authenticated'; end if;
+  select * into v_device from public.devices
+  where id = p_device_id and user_id = auth.uid()
+  for update;
+  if not found then
+    raise exception 'Device is not registered to this account.';
+  end if;
+  -- Only previously revoked devices can be pruned, so an active browser
+  -- cannot silently delete its own registration; use Sign out instead.
+  if v_device.status <> 'revoked' then
+    raise exception 'Only revoked devices can be removed.';
+  end if;
   if exists (
     select 1 from public.diary_revisions
     where device_id = v_device.id
@@ -595,6 +623,9 @@ begin
   if not found then
     raise exception 'Cloud diary account is not initialized.';
   end if;
+  if v_trusted.key_epoch <> v_account.key_epoch then
+    raise exception 'Trusted device key epoch is stale; synchronize or re-enroll first.';
+  end if;
   if v_account.key_epoch <> p_key_epoch
      or v_request.key_epoch <> v_account.key_epoch then
     raise exception 'Pairing request key epoch does not match the account.';
@@ -750,6 +781,9 @@ begin
   where user_id = v_uid for update;
   if not found then
     raise exception 'Cloud diary account is not initialized.';
+  end if;
+  if v_device.key_epoch <> v_account.key_epoch then
+    raise exception 'Device key epoch is stale; this device must re-enroll or rotate.';
   end if;
   if coalesce(p_key_epoch, -1) <> v_account.key_epoch then
     raise exception 'Key epoch is stale; this device must re-enroll or rotate.';
