@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   BookOpen,
   Feather,
@@ -49,6 +49,9 @@ export default function DiaryBook({
   const [navOpen, setNavOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [entryToDelete, setEntryToDelete] = useState(null);
+  const [focusEntryId, setFocusEntryId] = useState(null);
+
+  const handleEntryFocused = useCallback(() => setFocusEntryId(null), []);
 
   // Jump to latest entry on initial load
   const initializedRef = useRef(false);
@@ -82,8 +85,14 @@ export default function DiaryBook({
     const resetTimer = () => {
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
-        await onFlushSaves();
-        onLockDiary();
+        const saved = await onFlushSaves();
+        if (saved) {
+          onLockDiary();
+        } else {
+          // Keep the diary open with the text preserved; try locking again
+          // after another idle interval once storage recovers.
+          resetTimer();
+        }
       }, ms);
     };
 
@@ -102,8 +111,8 @@ export default function DiaryBook({
     if (!lockOnTabHide) return undefined;
     const handleVisibility = async () => {
       if (document.visibilityState === 'hidden') {
-        await onFlushSaves();
-        onLockDiary(true);
+        const saved = await onFlushSaves();
+        if (saved) onLockDiary(true);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -129,23 +138,35 @@ export default function DiaryBook({
     if (action === 'confirm' && entryToDelete) {
       const targetId = entryToDelete.id;
       setEntryToDelete(null);
-      await onDeleteEntry(targetId);
-      setCurrentPageIndex((prev) => Math.max(0, Math.min(prev, entries.length - 2)));
+      try {
+        await onDeleteEntry(targetId);
+        setCurrentPageIndex((prev) =>
+          Math.max(0, Math.min(prev, Math.max(0, entries.length - 2)))
+        );
+      } catch {
+        // Keep the page in place if IndexedDB refused the deletion.
+      }
     } else {
       setEntryToDelete(null);
     }
   };
 
   const handleCreateOrOpenDate = async (entryDate) => {
-    const { index } = await onCreateEntry(entryDate);
-    setCurrentPageIndex(index);
-    window.setTimeout(() => {
-      pageFlipRef.current?.turnToPage(index);
-    }, 60);
+    try {
+      const { entry, index, existed } = await onCreateEntry(entryDate);
+      setCurrentPageIndex(index);
+      if (!existed) setFocusEntryId(entry.id);
+      window.setTimeout(() => {
+        pageFlipRef.current?.turnToPage(index);
+      }, 60);
+    } catch {
+      // saveStatus already reflects the failure; keep the book open and intact.
+    }
   };
 
   const handleLock = async () => {
-    await onFlushSaves();
+    const saved = await onFlushSaves();
+    if (!saved) return;
     onLockDiary();
   };
 
@@ -291,6 +312,8 @@ export default function DiaryBook({
               onToggleBookmark={onToggleBookmark}
               onRequestDelete={setEntryToDelete}
               onCreateEntry={() => handleCreateOrOpenDate()}
+              focusEntryId={focusEntryId}
+              onFocusHandled={handleEntryFocused}
               onBeforeFlip={onFlushSaves}
             />
           </div>
