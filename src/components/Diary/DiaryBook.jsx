@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   BookOpen,
+  Cloud,
   Feather,
   Lock,
   Pause,
@@ -14,6 +15,11 @@ import {
 import PageFlip from './PageFlip';
 import EntryNavigation from '../Navigation/EntryNavigation';
 import SecurityModal from '../Authentication/SecurityModal';
+import {
+  cloudBadgeTone,
+  cloudShortLabel,
+  cloudStateText,
+} from '../Cloud/cloudLabels';
 import './DiaryBook.css';
 
 export default function DiaryBook({
@@ -40,6 +46,13 @@ export default function DiaryBook({
   onEraseDiary,
   onToggleAmbient,
   onToggleSound,
+  onOpenCloud,
+  cloudState = 'unconfigured',
+  cloudConflictCount = 0,
+  onUpgradeToV2,
+  onRotateMasterKey,
+  v1Count = 0,
+  localEpoch = 0,
 }) {
   const pageFlipRef = useRef(null);
   const deleteDialogRef = useRef(null);
@@ -62,6 +75,13 @@ export default function DiaryBook({
       setCurrentPageIndex(lastIndex);
     }
   }, [loading, entries.length]);
+
+  // Keep the open page index valid when a page is removed (including remote
+  // deletions applied by background sync).
+  useEffect(() => {
+    if (entries.length === 0) return;
+    setCurrentPageIndex((prev) => Math.min(prev, entries.length - 1));
+  }, [entries.length]);
 
   // Manual save shortcut (Ctrl+S / Cmd+S)
   useEffect(() => {
@@ -243,6 +263,17 @@ export default function DiaryBook({
 
           <button
             type="button"
+            className={`qp-tool-btn qp-cloud-tool-btn is-${cloudBadgeTone(cloudState)}`}
+            onClick={() => onOpenCloud?.()}
+            aria-label={`Cloud account, devices and sync: ${cloudStateText(cloudState)}`}
+            title={cloudStateText(cloudState)}
+          >
+            <Cloud size={15} aria-hidden="true" />
+            <span>{cloudShortLabel(cloudState, cloudConflictCount)}</span>
+          </button>
+
+          <button
+            type="button"
             className="qp-tool-icon-btn"
             onClick={onToggleAmbient}
             aria-label={ambientEnabled ? 'Pause ambient particles' : 'Play ambient particles'}
@@ -384,6 +415,10 @@ export default function DiaryBook({
         onUpdateInactivityMinutes={onUpdateInactivityMinutes}
         onToggleLockOnTabHide={onToggleLockOnTabHide}
         onEraseDiary={onEraseDiary}
+        v1Count={v1Count}
+        localEpoch={localEpoch}
+        onUpgradeToV2={onUpgradeToV2}
+        onRotateMasterKey={onRotateMasterKey}
       />
 
       {/* Native <dialog> Delete Confirmation */}

@@ -1,5 +1,17 @@
-import { Volume2, VolumeX, Sparkles, Pause, BookMarked } from 'lucide-react';
+import {
+  Volume2,
+  VolumeX,
+  Sparkles,
+  Pause,
+  BookMarked,
+  Cloud,
+} from 'lucide-react';
 import DiaryCover from '../Diary/DiaryCover';
+import {
+  cloudBadgeTone,
+  cloudShortLabel,
+  cloudStateText,
+} from '../Cloud/cloudLabels';
 import './Desk.css';
 
 export default function Desk({
@@ -11,6 +23,9 @@ export default function Desk({
   onToggleCoverTheme,
   onToggleAmbient,
   onToggleSound,
+  onOpenCloud,
+  cloudState = 'unconfigured',
+  cloudConflictCount = 0,
 }) {
   return (
     <main className="qp-desk">
@@ -67,6 +82,17 @@ export default function Desk({
               <VolumeX size={15} aria-hidden="true" />
             )}
             <span>{soundEnabled ? 'Sound On' : 'Sound Off'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`qp-desk-pill qp-desk-cloud-pill is-${cloudBadgeTone(cloudState)}`}
+            onClick={() => onOpenCloud?.()}
+            aria-label={`Cloud account, devices and sync: ${cloudStateText(cloudState)}`}
+            title={cloudStateText(cloudState)}
+          >
+            <Cloud size={15} aria-hidden="true" />
+            <span>{cloudShortLabel(cloudState, cloudConflictCount)}</span>
           </button>
         </div>
       </header>

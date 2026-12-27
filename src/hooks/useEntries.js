@@ -4,6 +4,7 @@ import {
   createBlankEntry,
   deleteEntryById,
   formatLocalDateISO,
+  loadAllEntries,
   saveEntry,
   seedWelcomeEntryIfEmpty,
 } from '../services/diaryStorage';
@@ -417,6 +418,66 @@ export function useEntries(cryptoKey, isOpen) {
     [updateEntry]
   );
 
+  /**
+   * Re-reads entries after cloud sync applied remote revisions or a conflict
+   * resolution changed IndexedDB. In-memory entries with unsaved edits are
+   * preserved so a background sync can never clobber what the user is typing.
+   */
+  const reloadEntries = useCallback(async () => {
+    if (!isOpenRef.current || !cryptoKeyRef.current) return;
+    let loaded;
+    try {
+      loaded = await loadAllEntries(cryptoKeyRef.current);
+    } catch {
+      return;
+    }
+    if (!isOpenRef.current) return;
+
+    const protectedIds = new Set([
+      ...pendingRef.current.keys(),
+      ...saveChainsRef.current.keys(),
+      ...timersRef.current.keys(),
+    ]);
+    const loadedById = new Map(loaded.map((entry) => [entry.id, entry]));
+    const merged = [];
+    const seen = new Set();
+    for (const entry of entriesRef.current) {
+      seen.add(entry.id);
+      if (protectedIds.has(entry.id)) {
+        merged.push(entry);
+      } else if (loadedById.has(entry.id)) {
+        merged.push(loadedById.get(entry.id));
+      }
+      // else: the page was deleted remotely; drop it from the open book.
+    }
+    for (const entry of loaded) {
+      if (!seen.has(entry.id)) merged.push(entry);
+    }
+    const next = sortEntries(merged);
+    entriesRef.current = next;
+    setEntries(next);
+  }, []);
+
+  /**
+   * Reports whether the open page (or any page) has in-memory edits that have
+   * not yet been confirmed in IndexedDB. The sync engine uses this to defer
+   * fast-forwarding over unsaved typing.
+   */
+  const hasPendingLocalEdit = useCallback((id) => {
+    if (!id || id === '*') {
+      return (
+        pendingRef.current.size > 0 ||
+        saveChainsRef.current.size > 0 ||
+        timersRef.current.size > 0
+      );
+    }
+    return (
+      pendingRef.current.has(id) ||
+      saveChainsRef.current.has(id) ||
+      timersRef.current.has(id)
+    );
+  }, []);
+
   const deleteEntry = useCallback(
     async (id) => {
       if (timersRef.current.has(id)) {
@@ -474,5 +535,7 @@ export function useEntries(cryptoKey, isOpen) {
     toggleBookmark,
     deleteEntry,
     flushAllSaves,
+    reloadEntries,
+    hasPendingLocalEdit,
   };
 }

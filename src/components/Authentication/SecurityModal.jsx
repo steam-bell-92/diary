@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   Check,
+  Cloud,
   Copy,
   Download,
   KeyRound,
   RefreshCw,
   Shield,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,10 +25,14 @@ export default function SecurityModal({
   onUpdateInactivityMinutes,
   onToggleLockOnTabHide,
   onEraseDiary,
+  v1Count = 0,
+  localEpoch = 0,
+  onUpgradeToV2,
+  onRotateMasterKey,
 }) {
   const dialogRef = useRef(null);
   const titleId = useId();
-  const [tab, setTab] = useState('passcode'); // 'passcode' | 'recovery' | 'backup'
+  const [tab, setTab] = useState('passcode'); // 'passcode' | 'recovery' | 'backup' | 'keys'
 
   // Passcode change state
   const [currentPass, setCurrentPass] = useState('');
@@ -37,6 +43,13 @@ export default function SecurityModal({
   const [rotatePass, setRotatePass] = useState('');
   const [rotatedKey, setRotatedKey] = useState('');
   const [copied, setCopied] = useState(false);
+
+  // Master-key rotation state
+  const [masterPass, setMasterPass] = useState('');
+  const [masterRecoveryInput, setMasterRecoveryInput] = useState('');
+  const [generateNewRecovery, setGenerateNewRecovery] = useState(false);
+  const [newRecoveryKey, setNewRecoveryKey] = useState('');
+  const [copiedNewRecovery, setCopiedNewRecovery] = useState(false);
 
   // Erase state
   const [eraseAck, setEraseAck] = useState(false);
@@ -56,6 +69,11 @@ export default function SecurityModal({
       setConfirmPass('');
       setRotatePass('');
       setRotatedKey('');
+      setMasterPass('');
+      setMasterRecoveryInput('');
+      setGenerateNewRecovery(false);
+      setNewRecoveryKey('');
+      setCopiedNewRecovery(false);
       setEraseAck(false);
       setStatusMsg('');
       setErrorMsg('');
@@ -140,6 +158,98 @@ export default function SecurityModal({
       '',
       `Recovery Key: ${rotatedKey}`,
       '',
+      'Previous recovery keys are no longer valid.',
+    ].join('\n');
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'the-quiet-pages-recovery-key.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleUpgradeV2 = async () => {
+    setStatusMsg('');
+    setErrorMsg('');
+    if (typeof onUpgradeToV2 !== 'function') {
+      setErrorMsg('Encryption upgrade is not available right now.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await onUpgradeToV2();
+      if (!res?.ok) {
+        setErrorMsg(res?.error || 'Unable to upgrade pages to v2.');
+        return;
+      }
+      setStatusMsg(
+        res.converted > 0
+          ? `Upgraded ${res.converted} encrypted page${res.converted === 1 ? '' : 's'} to the authenticated v2 format.`
+          : 'All pages already use the authenticated v2 format.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRotateMasterSubmit = async (e) => {
+    e.preventDefault();
+    setStatusMsg('');
+    setErrorMsg('');
+    if (typeof onRotateMasterKey !== 'function') {
+      setErrorMsg('Master-key rotation is not available right now.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await onRotateMasterKey({
+        currentPasscode: masterPass,
+        currentRecoveryKey: generateNewRecovery ? null : masterRecoveryInput,
+        generateNewRecoveryKey: generateNewRecovery,
+      });
+      if (!res?.ok) {
+        setErrorMsg(res?.error || 'Could not rotate the master key.');
+        return;
+      }
+      setMasterPass('');
+      setMasterRecoveryInput('');
+      if (res.generatedNewRecoveryKey && res.recoveryKey) {
+        setNewRecoveryKey(res.recoveryKey);
+        setStatusMsg(
+          'Master key rotated and every page re-encrypted. Save this new recovery key — the old one no longer works.'
+        );
+      } else {
+        setNewRecoveryKey('');
+        setStatusMsg(
+          'Master key rotated and every page re-encrypted. Your existing recovery key remains valid.'
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyNewRecovery = async () => {
+    if (!newRecoveryKey) return;
+    try {
+      await navigator.clipboard.writeText(newRecoveryKey);
+      setCopiedNewRecovery(true);
+      window.setTimeout(() => setCopiedNewRecovery(false), 2500);
+    } catch {
+      setErrorMsg('Unable to copy automatically. Please download or write it down.');
+    }
+  };
+
+  const handleDownloadNewRecovery = () => {
+    if (!newRecoveryKey) return;
+    const text = [
+      'THE QUIET PAGES — NEW RECOVERY KEY',
+      '==================================',
+      '',
+      `Recovery Key: ${newRecoveryKey}`,
+      '',
+      'This key was generated during master-key rotation.',
       'Previous recovery keys are no longer valid.',
     ].join('\n');
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -245,6 +355,16 @@ export default function SecurityModal({
           >
             <Download size={14} aria-hidden="true" />
             <span>Backup &amp; Lock</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'keys'}
+            className={`qp-sec-tab ${tab === 'keys' ? 'is-active' : ''}`}
+            onClick={() => switchTab('keys')}
+          >
+            <Cloud size={14} aria-hidden="true" />
+            <span>Keys &amp; Cloud</span>
           </button>
         </div>
 
@@ -413,6 +533,130 @@ export default function SecurityModal({
                   <span>Erase Everything</span>
                 </button>
               </form>
+            </div>
+          )}
+
+          {tab === 'keys' && (
+            <div className="qp-sec-form">
+              <div className="qp-sec-section">
+                <h2>Page Encryption</h2>
+                <p className="qp-sec-desc">
+                  Legacy v1 pages are encrypted without per-page authenticated
+                  metadata. Cloud sync requires authenticated v2 pages; upgrading
+                  keeps your passcode, recovery key and page content unchanged.
+                </p>
+                {v1Count > 0 ? (
+                  <>
+                    <p className="qp-lock-error" role="status">
+                      {v1Count} page{v1Count === 1 ? '' : 's'} still use the legacy
+                      v1 format. Upgrade before enabling cloud sync.
+                    </p>
+                    <button
+                      type="button"
+                      className="qp-sec-primary-btn"
+                      onClick={handleUpgradeV2}
+                      disabled={busy}
+                    >
+                      <ShieldCheck size={15} aria-hidden="true" />
+                      <span>{busy ? 'Upgrading…' : 'Upgrade Pages to v2'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <p className="qp-sec-status" role="status">
+                    All pages use authenticated v2 encryption · key epoch{' '}
+                    {localEpoch}.
+                  </p>
+                )}
+              </div>
+
+              <div className="qp-sec-section">
+                <h2>Rotate Master Key</h2>
+                <p className="qp-sec-desc">
+                  Generates a brand-new 256-bit master key, re-encrypts every page
+                  atomically and advances the cloud key epoch. Other devices will
+                  need to pair again or recover using your recovery key, and a
+                  revoked or stolen device can no longer decrypt pages uploaded
+                  after rotation.
+                </p>
+                <form onSubmit={handleRotateMasterSubmit} className="qp-sec-form">
+                  <label className="qp-sec-field">
+                    <span>Current passcode</span>
+                    <input
+                      type="password"
+                      value={masterPass}
+                      onChange={(e) => setMasterPass(e.target.value)}
+                      autoComplete="current-password"
+                      required
+                    />
+                  </label>
+
+                  <label className="qp-lock-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={generateNewRecovery}
+                      onChange={(e) => setGenerateNewRecovery(e.target.checked)}
+                    />
+                    <span>
+                      Generate a new recovery key (the old recovery key becomes
+                      invalid)
+                    </span>
+                  </label>
+
+                  {!generateNewRecovery && (
+                    <label className="qp-sec-field">
+                      <span>Current recovery key</span>
+                      <input
+                        type="text"
+                        value={masterRecoveryInput}
+                        onChange={(e) => setMasterRecoveryInput(e.target.value)}
+                        placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                        autoComplete="off"
+                        autoCapitalize="characters"
+                        spellCheck={false}
+                        required
+                      />
+                    </label>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="qp-sec-primary-btn"
+                    disabled={busy}
+                  >
+                    <KeyRound size={15} aria-hidden="true" />
+                    <span>{busy ? 'Rotating…' : 'Rotate Master Key'}</span>
+                  </button>
+                </form>
+
+                {newRecoveryKey && (
+                  <div className="qp-recovery-box">
+                    <code className="qp-recovery-code">{newRecoveryKey}</code>
+                    <div className="qp-recovery-btn-row">
+                      <button
+                        type="button"
+                        className="qp-recovery-action-btn"
+                        onClick={handleCopyNewRecovery}
+                      >
+                        {copiedNewRecovery ? (
+                          <Check size={14} aria-hidden="true" />
+                        ) : (
+                          <Copy size={14} aria-hidden="true" />
+                        )}
+                        <span>{copiedNewRecovery ? 'Copied' : 'Copy'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="qp-recovery-action-btn"
+                        onClick={handleDownloadNewRecovery}
+                      >
+                        <Download size={14} aria-hidden="true" />
+                        <span>Download .txt</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              </div>
             </div>
           )}
 

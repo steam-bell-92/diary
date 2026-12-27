@@ -71,6 +71,16 @@
   color: var(--color-parchment);
 }
 
+.qp-cloud-tool-btn.is-warn {
+  border-color: rgba(214, 164, 96, 0.7);
+  color: #f3dcb4;
+}
+
+.qp-cloud-tool-btn.is-good {
+  border-color: rgba(138, 176, 140, 0.55);
+  color: #dcebd9;
+}
+
 .qp-save-status-btn {
   display: inline-flex;
   align-items: center;

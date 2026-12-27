@@ -20,7 +20,7 @@ const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-function bytesToBase64(bytes) {
+export function bytesToBase64(bytes) {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -29,12 +29,19 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-function base64ToBytes(base64) {
+export function base64ToBytes(base64) {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
+  return bytes;
+}
+
+export function randomBytes(length) {
+  assertWebCryptoAvailable();
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
   return bytes;
 }
 
@@ -107,6 +114,71 @@ export async function generateMasterKey(extractable = true) {
     { name: 'AES-GCM', length: 256 },
     extractable,
     ['encrypt', 'decrypt']
+  );
+}
+
+export async function importMasterKeyBytes(rawBytes, extractable = false) {
+  assertWebCryptoAvailable();
+  if (!(rawBytes instanceof Uint8Array) || rawBytes.length !== 32) {
+    throw new Error('Invalid master key length.');
+  }
+  return globalThis.crypto.subtle.importKey(
+    'raw',
+    rawBytes,
+    { name: 'AES-GCM', length: 256 },
+    extractable,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function exportMasterKeyBytes(masterKey) {
+  assertWebCryptoAvailable();
+  if (!masterKey) throw new Error('Missing master key.');
+  const raw = await globalThis.crypto.subtle.exportKey('raw', masterKey);
+  return new Uint8Array(raw);
+}
+
+export async function sha256Base64(input) {
+  assertWebCryptoAvailable();
+  const data =
+    typeof input === 'string' ? textEncoder.encode(input) : input;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+  return bytesToBase64(new Uint8Array(digest));
+}
+
+/**
+ * Domain-separated AAD for outer sync envelopes. Binds the encrypted local
+ * record to its account, device, record identity, parent revision, and key epoch.
+ */
+export function syncEnvelopeAad(r) {
+  return textEncoder.encode(
+    JSON.stringify([
+      'qp-sync-envelope',
+      1,
+      r.userId,
+      r.deviceId,
+      r.recordId,
+      r.revisionId,
+      r.parentRevisionId ?? null,
+      r.keyEpoch,
+    ])
+  );
+}
+
+/**
+ * Domain-separated AAD for device-to-device master-key transfer envelopes.
+ */
+export function keyEnvelopeAad(r) {
+  return textEncoder.encode(
+    JSON.stringify([
+      'qp-device-key-envelope',
+      1,
+      r.userId,
+      r.requestId,
+      r.targetDeviceId,
+      r.senderDeviceId,
+      r.keyEpoch,
+    ])
   );
 }
 

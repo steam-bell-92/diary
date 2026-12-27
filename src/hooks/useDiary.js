@@ -201,6 +201,21 @@ export function useDiary() {
     }
   }, []);
 
+  /** Adopts a master key installed via cloud recovery or device pairing. */
+  const adoptEnrolledSession = useCallback((masterKey) => {
+    if (!masterKey) return;
+    setHasPasscode(true);
+    setLockedUntil(0);
+    setCryptoKey(masterKey);
+    beginOpeningAnimation();
+  }, [beginOpeningAnimation]);
+
+  /** Replaces the in-memory runtime key after a successful key rotation. */
+  const replaceCryptoKey = useCallback((masterKey) => {
+    if (!masterKey) return;
+    setCryptoKey(masterKey);
+  }, []);
+
   const lockDiary = useCallback((immediate = false) => {
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     setCryptoKey(null);
@@ -320,6 +335,8 @@ export function useDiary() {
     recoverDiary,
     handleChangePasscode,
     handleRotateRecoveryKey,
+    adoptEnrolledSession,
+    replaceCryptoKey,
     lockDiary,
     handleEraseDiary,
     refreshSecurityMeta,
