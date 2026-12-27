@@ -1,8 +1,9 @@
-import { getDatabase, STORES } from './database';
+import { getDatabase, getMetaValue, STORES } from './database';
 import {
   assertWebCryptoAvailable,
   encryptPayload,
-  decryptPayload,
+  openRecord,
+  entryAad,
 } from './encryption';
 
 export const BOTANICAL_ACCENTS = ['fern', 'lavender', 'rose', 'ginkgo', 'none'];
@@ -60,7 +61,23 @@ export async function saveEntry(entry, masterKey) {
 
   const db = await getDatabase();
   const now = new Date().toISOString();
-  const nextVersion = (entry.syncVersion || 0) + 1;
+  const existing = await db.get(STORES.ENTRIES, entry.id);
+  if (entry.decryptionFailed) throw new Error('Sealed page: saving is blocked.');
+  if (existing) await openRecord(existing, masterKey);
+  if (existing?.isDeleted) throw new Error('This page was deleted.');
+  // v2 is written only after an explicit migration.
+  const v2 = existing?.formatVersion === 2 || (await getMetaValue('entryFormat')) === 2;
+  const nextVersion = Math.max(entry.syncVersion || 0, existing?.syncVersion || 0) + 1;
+
+  const header = {
+    id: entry.id,
+    entryDate: entry.entryDate,
+    createdAt: entry.createdAt || now,
+    updatedAt: now,
+    syncVersion: nextVersion,
+    isDeleted: false,
+    ...(v2 && { formatVersion: 2 }),
+  };
 
   const { ciphertext, iv } = await encryptPayload(
     {
@@ -69,20 +86,11 @@ export async function saveEntry(entry, masterKey) {
       botanicalAccent: entry.botanicalAccent || 'fern',
       isBookmarked: Boolean(entry.isBookmarked),
     },
-    masterKey
+    masterKey,
+    v2 ? entryAad(header) : undefined
   );
 
-  const encryptedRecord = {
-    id: entry.id,
-    entryDate: entry.entryDate,
-    createdAt: entry.createdAt || now,
-    updatedAt: now,
-    syncVersion: nextVersion,
-    isDeleted: false,
-    isEncrypted: true,
-    ciphertext,
-    iv,
-  };
+  const encryptedRecord = { ...header, isEncrypted: true, ciphertext, iv };
 
   await db.put(STORES.ENTRIES, encryptedRecord);
 
@@ -106,9 +114,17 @@ export async function loadAllEntries(masterKey) {
   const db = await getDatabase();
   const rawRecords = await db.getAll(STORES.ENTRIES);
 
+  const live = [];
+  for (const record of rawRecords) {
+    if (record.isDeleted) {
+      if (record.formatVersion !== 2) continue;
+      if (await openRecord(record, masterKey).then(() => true, () => false)) continue;
+    }
+    live.push(record);
+  }
+
   const hydrated = await Promise.all(
-    rawRecords
-      .filter((record) => !record.isDeleted)
+    live
       .map(async (record) => {
         if (!record.isEncrypted || !record.ciphertext || !record.iv) {
           return {
@@ -127,7 +143,7 @@ export async function loadAllEntries(masterKey) {
         }
 
         try {
-          const decrypted = await decryptPayload(record.ciphertext, record.iv, masterKey);
+          const decrypted = await openRecord(record, masterKey);
           return {
             id: record.id,
             entryDate: record.entryDate,
@@ -167,14 +183,28 @@ export async function loadAllEntries(masterKey) {
   });
 }
 
-export async function deleteEntryById(id) {
+export async function deleteEntryById(id, masterKey) {
   const db = await getDatabase();
-  await db.delete(STORES.ENTRIES, id);
+  const record = await db.get(STORES.ENTRIES, id);
+  if (record?.formatVersion !== 2) {
+    await db.delete(STORES.ENTRIES, id);
+    return;
+  }
+  await openRecord(record, masterKey);
+  const header = {
+    ...record,
+    isDeleted: true,
+    syncVersion: record.syncVersion + 1,
+    updatedAt: new Date().toISOString(),
+  };
+  const sealed = await encryptPayload({}, masterKey, entryAad(header));
+  await db.put(STORES.ENTRIES, { ...header, ...sealed });
 }
 
 export async function seedWelcomeEntryIfEmpty(masterKey) {
   const existing = await loadAllEntries(masterKey);
-  if (existing.length > 0) {
+  const db = await getDatabase();
+  if (existing.length > 0 || (await db.count(STORES.ENTRIES)) > 0) {
     return existing;
   }
 

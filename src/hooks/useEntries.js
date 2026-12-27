@@ -203,10 +203,10 @@ export function useEntries(cryptoKey, isOpen) {
     }
     pendingSavesRef.current.delete(id);
     setHasUnsavedChanges(pendingSavesRef.current.size > 0);
-    await deleteEntryById(id);
+    await deleteEntryById(id, cryptoKey);
     setEntries((prev) => prev.filter((e) => e.id !== id));
     setSaveStatus('saved');
-  }, []);
+  }, [cryptoKey]);
 
   return {
     entries,

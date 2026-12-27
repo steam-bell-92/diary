@@ -30,7 +30,7 @@ export async function exportEncryptedBackup() {
   }
 
   const encryptedEntries = rawEntries
-    .filter((e) => !e.isDeleted)
+    .filter((e) => !e.isDeleted || e.formatVersion === 2)
     .map((entry) => {
       if (!entry.isEncrypted || !entry.ciphertext || !entry.iv) {
         throw new Error('Refusing to export unencrypted or corrupted entry.');
@@ -41,7 +41,8 @@ export async function exportEncryptedBackup() {
         createdAt: entry.createdAt,
         updatedAt: entry.updatedAt,
         syncVersion: entry.syncVersion || 1,
-        isDeleted: false,
+        isDeleted: Boolean(entry.isDeleted),
+        ...(entry.formatVersion === 2 && { formatVersion: 2 }),
         isEncrypted: true,
         ciphertext: entry.ciphertext,
         iv: entry.iv,
@@ -50,7 +51,7 @@ export async function exportEncryptedBackup() {
 
   return {
     format: BACKUP_FORMAT,
-    version: BACKUP_VERSION,
+    version: encryptedEntries.some((e) => e.formatVersion === 2) ? 2 : BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
     crypto: {
       wrappedMasterByPasscode: wrappedByPasscode,
@@ -70,7 +71,7 @@ export function validateEncryptedBackup(data) {
   if (data.format !== BACKUP_FORMAT) {
     return { valid: false, error: 'Unrecognized backup format.' };
   }
-  if (data.version !== BACKUP_VERSION) {
+  if (![BACKUP_VERSION, 2].includes(data.version)) {
     return {
       valid: false,
       error: `Unsupported backup version (${String(data.version)}).`,
@@ -135,7 +136,8 @@ export async function restoreEncryptedBackup(data) {
       createdAt: entry.createdAt || new Date().toISOString(),
       updatedAt: entry.updatedAt || new Date().toISOString(),
       syncVersion: entry.syncVersion || 1,
-      isDeleted: false,
+      isDeleted: Boolean(entry.isDeleted),
+      ...(entry.formatVersion === 2 && { formatVersion: 2 }),
       isEncrypted: true,
       ciphertext: entry.ciphertext,
       iv: entry.iv,
@@ -153,6 +155,8 @@ export async function restoreEncryptedBackup(data) {
     value: data.crypto.wrappedMasterByRecovery,
     updatedAt: now,
   });
+  await metaStore.delete('v1Rollback');
+  await metaStore.put({ key: 'entryFormat', value: data.version, updatedAt: now });
   await metaStore.put({
     key: 'authFailureState',
     value: { count: 0, lockedUntil: 0 },
