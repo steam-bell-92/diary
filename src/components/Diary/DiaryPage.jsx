@@ -1,6 +1,7 @@
-import { forwardRef } from 'react';
+import { forwardRef, useEffect, useRef } from 'react';
 import { Bookmark, Trash2, Flower2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { BOTANICAL_ACCENTS, formatDisplayDate } from '../../services/diaryStorage';
+import { useDiaryBookPage } from './diaryBookContext';
 import './DiaryPage.css';
 
 function BotanicalIllustration({ type }) {
@@ -63,42 +64,183 @@ function BotanicalIllustration({ type }) {
 }
 
 /**
- * Stops pointer/mouse/touch events from bubbling up to HTMLFlipBook
- * so editing text or clicking controls never causes accidental page flips.
+ * Stops pointer/mouse/touch events from bubbling up to HTMLFlipBook's native
+ * listeners so editing text, selecting, or clicking controls never starts a
+ * page-flip gesture or calls preventDefault on the interactive element.
  */
 function stopFlipPropagation(e) {
   e.stopPropagation();
 }
 
+const INTERACTIVE_SELECTOR =
+  'input, textarea, button, label, a, select, [contenteditable="true"]';
+
 const DiaryPage = forwardRef(function DiaryPage(
   {
-    entry,
+    entryId,
+    entry: fallbackEntry,
     pageNumber,
     side = 'right', // 'left' | 'right' | 'single'
     canFlipPrev,
     canFlipNext,
-    onUpdate,
-    onToggleBookmark,
-    onRequestDelete,
-    onFlipPrev,
-    onFlipNext,
   },
   ref
 ) {
+  const book = useDiaryBookPage();
+  const entry = book
+    ? book.entries.find((item) => item.id === entryId)
+    : fallbackEntry;
+
+  const onUpdate = book?.onUpdateEntry;
+  const onToggleBookmark = book?.onToggleBookmark;
+  const onRequestDelete = book?.onRequestDelete;
+  const onFlipPrev = book?.onFlipPrev;
+  const onFlipNext = book?.onFlipNext;
+  const onMarginFlip = book?.onMarginFlip;
+  const focusEntryId = book?.focusEntryId;
+  const onFocusHandled = book?.onFocusHandled;
+
+  const marginPointerRef = useRef(false);
+  const pointerStartRef = useRef(null);
+  const textareaRef = useRef(null);
+  const isSealed = Boolean(entry?.decryptionFailed);
+  const entryKey = entry?.id;
+
+  // Focus a newly created entry once its page is actually visible in the book.
+  useEffect(() => {
+    if (!focusEntryId || !entryKey || focusEntryId !== entryKey || isSealed) {
+      return undefined;
+    }
+    let cancelled = false;
+    let frames = 0;
+
+    const tryFocus = () => {
+      if (cancelled) return;
+      const el = textareaRef.current;
+      const active = document.activeElement;
+
+      if (el && active === el) {
+        onFocusHandled?.();
+        return;
+      }
+
+      // Never steal focus if the user already moved on to another field.
+      if (
+        active &&
+        active !== document.body &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable)
+      ) {
+        onFocusHandled?.();
+        return;
+      }
+
+      if (el && el.offsetParent !== null) {
+        el.focus();
+        if (document.activeElement === el) {
+          try {
+            const end = el.value.length;
+            el.setSelectionRange(end, end);
+          } catch {
+            // Selection APIs are best-effort.
+          }
+          onFocusHandled?.();
+          return;
+        }
+      }
+      frames += 1;
+      if (frames < 60) {
+        window.requestAnimationFrame(tryFocus);
+      } else {
+        onFocusHandled?.();
+      }
+    };
+
+    const frame = window.requestAnimationFrame(tryFocus);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [focusEntryId, entryKey, isSealed, onFocusHandled]);
+
+  if (!entry) return null;
+
   const cycleBotanical = (e) => {
     e.stopPropagation();
+    if (isSealed) return;
     const currentIdx = BOTANICAL_ACCENTS.indexOf(entry.botanicalAccent || 'fern');
     const nextAccent = BOTANICAL_ACCENTS[(currentIdx + 1) % BOTANICAL_ACCENTS.length];
-    onUpdate(entry.id, { botanicalAccent: nextAccent });
+    onUpdate?.(entry.id, { botanicalAccent: nextAccent });
+  };
+
+  const handlePointerDownCapture = (e) => {
+    const target = e.target;
+    const interactive =
+      target instanceof Element && target.closest(INTERACTIVE_SELECTOR);
+    marginPointerRef.current = !interactive;
+    pointerStartRef.current = interactive
+      ? null
+      : { x: e.clientX, y: e.clientY };
+  };
+
+  const handlePointerCancelCapture = () => {
+    marginPointerRef.current = false;
+    pointerStartRef.current = null;
+  };
+
+  const requestMarginFlip = (direction) => {
+    if (onMarginFlip) {
+      onMarginFlip(direction);
+    } else if (direction === 'prev') {
+      onFlipPrev?.();
+    } else {
+      onFlipNext?.();
+    }
   };
 
   const handlePageMarginClick = (e) => {
-    // Only flip if user clicked the outer page margin itself, not an interactive child
-    if (e.target.closest('input, textarea, button, label')) return;
+    const startedOnMargin = marginPointerRef.current;
+    const start = pointerStartRef.current;
+    marginPointerRef.current = false;
+    pointerStartRef.current = null;
+
+    if (!startedOnMargin) return;
+    if (
+      e.target instanceof Element &&
+      e.target.closest(INTERACTIVE_SELECTOR)
+    ) {
+      return;
+    }
+    // Ignore the click that ends a drag or text selection gesture.
+    if (
+      start &&
+      (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10)
+    ) {
+      return;
+    }
+    if (window.getSelection && String(window.getSelection()).length > 0) return;
+
+    // Clicking outside an active field while editing should simply finish
+    // editing (closing a mobile keyboard) instead of turning the page.
+    const active = document.activeElement;
+    if (
+      active &&
+      active !== document.body &&
+      (active.tagName === 'INPUT' ||
+        active.tagName === 'TEXTAREA' ||
+        active.tagName === 'SELECT' ||
+        active.isContentEditable)
+    ) {
+      if (typeof active.blur === 'function') active.blur();
+      return;
+    }
+
     if (side === 'left' && canFlipPrev) {
-      onFlipPrev?.();
-    } else if (side === 'right' && canFlipNext) {
-      onFlipNext?.();
+      requestMarginFlip('prev');
+    } else if ((side === 'right' || side === 'single') && canFlipNext) {
+      requestMarginFlip('next');
     }
   };
 
@@ -107,6 +249,8 @@ const DiaryPage = forwardRef(function DiaryPage(
       ref={ref}
       className={`qp-page side-${side}`}
       onClick={handlePageMarginClick}
+      onPointerDownCapture={handlePointerDownCapture}
+      onPointerCancelCapture={handlePointerCancelCapture}
       aria-label={`Diary page ${pageNumber}, ${formatDisplayDate(entry.entryDate)}`}
     >
       <div className="qp-page-paper-texture" aria-hidden="true" />
@@ -116,9 +260,10 @@ const DiaryPage = forwardRef(function DiaryPage(
         {/* Top metadata row: date + discreet page actions */}
         <header
           className="qp-page-header"
-          onMouseDown={stopFlipPropagation}
-          onTouchStart={stopFlipPropagation}
-          onPointerDown={stopFlipPropagation}
+          onMouseDownCapture={stopFlipPropagation}
+          onTouchStartCapture={stopFlipPropagation}
+          onPointerDownCapture={stopFlipPropagation}
+          onClick={stopFlipPropagation}
         >
           <time className="qp-page-date" dateTime={entry.entryDate}>
             {formatDisplayDate(entry.entryDate)}
@@ -129,6 +274,7 @@ const DiaryPage = forwardRef(function DiaryPage(
               type="button"
               className="qp-page-icon-btn"
               onClick={cycleBotanical}
+              disabled={isSealed}
               title="Change pressed flower"
               aria-label={`Change pressed botanical illustration (currently ${
                 entry.botanicalAccent || 'fern'
@@ -142,8 +288,9 @@ const DiaryPage = forwardRef(function DiaryPage(
               className={`qp-page-icon-btn ${entry.isBookmarked ? 'is-bookmarked' : ''}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleBookmark(entry.id);
+                if (!isSealed) onToggleBookmark?.(entry.id);
               }}
+              disabled={isSealed}
               aria-pressed={Boolean(entry.isBookmarked)}
               aria-label={entry.isBookmarked ? 'Remove bookmark' : 'Bookmark this entry'}
             >
@@ -159,7 +306,7 @@ const DiaryPage = forwardRef(function DiaryPage(
               className="qp-page-icon-btn is-danger"
               onClick={(e) => {
                 e.stopPropagation();
-                onRequestDelete(entry);
+                onRequestDelete?.(entry);
               }}
               aria-label="Delete this entry"
             >
@@ -173,9 +320,8 @@ const DiaryPage = forwardRef(function DiaryPage(
           className="qp-page-title-row"
           onMouseDownCapture={stopFlipPropagation}
           onTouchStartCapture={stopFlipPropagation}
-          onMouseDown={stopFlipPropagation}
-          onTouchStart={stopFlipPropagation}
-          onPointerDown={stopFlipPropagation}
+          onPointerDownCapture={stopFlipPropagation}
+          onClick={stopFlipPropagation}
         >
           <label htmlFor={`entry-title-${entry.id}`} className="visually-hidden">
             Entry title
@@ -185,8 +331,12 @@ const DiaryPage = forwardRef(function DiaryPage(
             type="text"
             className="qp-page-title-input"
             value={entry.title}
-            placeholder="An untitled remembrance…"
-            onChange={(e) => onUpdate(entry.id, { title: e.target.value })}
+            placeholder={isSealed ? 'Sealed page' : 'An untitled remembrance…'}
+            onChange={(e) => {
+              if (!isSealed) onUpdate?.(entry.id, { title: e.target.value });
+            }}
+            readOnly={isSealed}
+            aria-readonly={isSealed}
             maxLength={120}
           />
           <BotanicalIllustration type={entry.botanicalAccent} />
@@ -197,29 +347,38 @@ const DiaryPage = forwardRef(function DiaryPage(
           className="qp-page-body-wrap"
           onMouseDownCapture={stopFlipPropagation}
           onTouchStartCapture={stopFlipPropagation}
-          onMouseDown={stopFlipPropagation}
-          onTouchStart={stopFlipPropagation}
-          onPointerDown={stopFlipPropagation}
+          onPointerDownCapture={stopFlipPropagation}
           onWheel={stopFlipPropagation}
+          onClick={stopFlipPropagation}
         >
           <label htmlFor={`entry-body-${entry.id}`} className="visually-hidden">
             Diary entry text
           </label>
           <textarea
+            ref={textareaRef}
             id={`entry-body-${entry.id}`}
             className="qp-page-textarea"
             value={entry.content}
-            placeholder="Begin writing here… the ink waits patiently."
-            onChange={(e) => onUpdate(entry.id, { content: e.target.value })}
+            placeholder={
+              isSealed
+                ? 'This page could not be decrypted on this device.'
+                : 'Begin writing here… the ink waits patiently.'
+            }
+            onChange={(e) => {
+              if (!isSealed) onUpdate?.(entry.id, { content: e.target.value });
+            }}
+            readOnly={isSealed}
+            aria-readonly={isSealed}
           />
         </div>
 
         {/* Footer: page number + accessible turn-page controls */}
         <footer
           className="qp-page-footer"
-          onMouseDown={stopFlipPropagation}
-          onTouchStart={stopFlipPropagation}
-          onPointerDown={stopFlipPropagation}
+          onMouseDownCapture={stopFlipPropagation}
+          onTouchStartCapture={stopFlipPropagation}
+          onPointerDownCapture={stopFlipPropagation}
+          onClick={stopFlipPropagation}
         >
           <div className="qp-page-turn-slot">
             {(side === 'left' || side === 'single') && canFlipPrev && (

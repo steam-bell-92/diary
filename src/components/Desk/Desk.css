@@ -113,6 +113,16 @@
   color: var(--color-gold-bright);
 }
 
+.qp-desk-cloud-pill.is-warn {
+  border-color: rgba(214, 164, 96, 0.7);
+  color: #f3dcb4;
+}
+
+.qp-desk-cloud-pill.is-good {
+  border-color: rgba(138, 176, 140, 0.55);
+  color: #dcebd9;
+}
+
 .qp-desk-stage {
   position: relative;
   z-index: var(--z-book);

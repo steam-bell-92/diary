@@ -1,5 +1,6 @@
 import { getDatabase, getMetaValue, STORES } from './database';
 import { encryptPayload, openRecord, entryAad } from './encryption';
+import { notifyLocalDiaryChange } from './diaryStorage';
 
 const ROLLBACK = 'v1Rollback';
 
@@ -48,6 +49,7 @@ export async function migrateToV2(masterKey) {
   tx.objectStore(STORES.META).put({ key: ROLLBACK, value: [...kept, ...originals] });
   tx.objectStore(STORES.META).put({ key: 'entryFormat', value: 2 });
   await tx.done;
+  notifyLocalDiaryChange('*');
   return converted.length;
 }
 
@@ -62,4 +64,5 @@ export async function rollbackToV1() {
   tx.objectStore(STORES.META).delete(ROLLBACK);
   tx.objectStore(STORES.META).delete('entryFormat');
   await tx.done;
+  notifyLocalDiaryChange('*');
 }

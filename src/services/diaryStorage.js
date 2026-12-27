@@ -8,6 +8,28 @@ import {
 
 export const BOTANICAL_ACCENTS = ['fern', 'lavender', 'rose', 'ginkgo', 'none'];
 
+const localChangeListeners = new Set();
+
+/**
+ * Subscribes to local persistence changes so the sync engine can enqueue the
+ * encrypted record in its outbox. Listeners receive a record id or '*'.
+ */
+export function onLocalDiaryChange(listener) {
+  if (typeof listener !== 'function') return () => {};
+  localChangeListeners.add(listener);
+  return () => localChangeListeners.delete(listener);
+}
+
+export function notifyLocalDiaryChange(recordId = '*') {
+  for (const listener of Array.from(localChangeListeners)) {
+    try {
+      listener(recordId);
+    } catch {
+      // Sync listeners must never break local saving.
+    }
+  }
+}
+
 export function formatLocalDateISO(date = new Date()) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -93,6 +115,7 @@ export async function saveEntry(entry, masterKey) {
   const encryptedRecord = { ...header, isEncrypted: true, ciphertext, iv };
 
   await db.put(STORES.ENTRIES, encryptedRecord);
+  notifyLocalDiaryChange(entry.id);
 
   return {
     ...entry,
@@ -188,6 +211,7 @@ export async function deleteEntryById(id, masterKey) {
   const record = await db.get(STORES.ENTRIES, id);
   if (record?.formatVersion !== 2) {
     await db.delete(STORES.ENTRIES, id);
+    notifyLocalDiaryChange(id);
     return;
   }
   await openRecord(record, masterKey);
@@ -199,6 +223,7 @@ export async function deleteEntryById(id, masterKey) {
   };
   const sealed = await encryptPayload({}, masterKey, entryAad(header));
   await db.put(STORES.ENTRIES, { ...header, ...sealed });
+  notifyLocalDiaryChange(id);
 }
 
 export async function seedWelcomeEntryIfEmpty(masterKey) {
@@ -207,6 +232,11 @@ export async function seedWelcomeEntryIfEmpty(masterKey) {
   if (existing.length > 0 || (await db.count(STORES.ENTRIES)) > 0) {
     return existing;
   }
+  // A device enrolled in cloud sync must never seed a synthetic welcome page:
+  // it would be uploaded as a brand-new entry on every newly paired device.
+  // The initial pull will populate the book (possibly empty).
+  const cloudBinding = await getMetaValue('cloudBinding');
+  if (cloudBinding) return existing;
 
   const welcomeEntry = createBlankEntry({
     title: 'The First Page',

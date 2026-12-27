@@ -1,4 +1,5 @@
 import { getDatabase, getMetaValue, STORES } from './database';
+import { notifyLocalDiaryChange } from './diaryStorage';
 
 export const BACKUP_FORMAT = 'the-quiet-pages-encrypted-backup';
 export const BACKUP_VERSION = 1;
@@ -124,9 +125,28 @@ export async function restoreEncryptedBackup(data) {
   }
 
   const db = await getDatabase();
-  const tx = db.transaction([STORES.ENTRIES, STORES.META], 'readwrite');
+  // Restoring a backup replaces local content. Any pending outbox/conflict
+  // state for the previous content is invalidated; record sync baselines are
+  // cleared so restored pages are uploaded as new roots rather than silently
+  // extending the current cloud head (which would overwrite newer pages on
+  // other devices). The pull cursor is intentionally retained so older cloud
+  // revisions are not re-applied over the restored backup; other devices
+  // will surface a conflict if their head is newer.
+  const tx = db.transaction(
+    [
+      STORES.ENTRIES,
+      STORES.META,
+      STORES.OUTBOX,
+      STORES.CONFLICTS,
+      STORES.RECORD_STATE,
+    ],
+    'readwrite'
+  );
   const entryStore = tx.objectStore(STORES.ENTRIES);
   const metaStore = tx.objectStore(STORES.META);
+  await tx.objectStore(STORES.OUTBOX).clear();
+  await tx.objectStore(STORES.CONFLICTS).clear();
+  await tx.objectStore(STORES.RECORD_STATE).clear();
 
   await entryStore.clear();
   for (const entry of data.entries) {
@@ -164,5 +184,6 @@ export async function restoreEncryptedBackup(data) {
   });
 
   await tx.done;
+  notifyLocalDiaryChange('*');
   return check.summary;
 }

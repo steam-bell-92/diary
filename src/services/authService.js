@@ -12,10 +12,15 @@ import {
   unwrapMasterKey,
 } from './encryption';
 
-const META_KEYS = {
+export const META_KEYS = {
   WRAPPED_BY_PASSCODE: 'wrappedMasterByPasscode',
   WRAPPED_BY_RECOVERY: 'wrappedMasterByRecovery',
   AUTH_FAILURE_STATE: 'authFailureState',
+  DEVICE_IDENTITY: 'deviceIdentity',
+  CLOUD_BINDING: 'cloudBinding',
+  LOCAL_KEY_EPOCH: 'localKeyEpoch',
+  PENDING_EPOCH_PUBLISH: 'pendingEpochPublish',
+  PENDING_ENROLLMENT_CONFIRM: 'pendingEnrollmentConfirm',
 };
 
 const MIN_PASSCODE_LENGTH = 6;
@@ -276,6 +281,106 @@ export async function rotateRecoveryKey(currentPasscode) {
   await setMetaValue(META_KEYS.WRAPPED_BY_RECOVERY, nextWrappedByRecovery);
 
   return { ok: true, recoveryKey: newRecoveryKey };
+}
+
+/**
+ * Unwraps the master key as extractable so a trusted, unlocked device can
+ * transfer it through an authenticated device-to-device channel. Requires
+ * the local passcode and respects the existing progressive lockout.
+ */
+export async function unlockMasterKeyForDevicePairing(passcode) {
+  assertWebCryptoAvailable();
+  if (!passcode) {
+    return { ok: false, error: 'Enter this device passcode to approve pairing.' };
+  }
+
+  const lockout = await getAuthLockoutState();
+  if (lockout.lockedUntil > Date.now()) {
+    return {
+      ok: false,
+      lockedUntil: lockout.lockedUntil,
+      error: 'Too many failed attempts. Please wait before trying again.',
+    };
+  }
+
+  const wrappedByPasscode = await getMetaValue(META_KEYS.WRAPPED_BY_PASSCODE);
+  if (!wrappedByPasscode) {
+    return { ok: false, error: 'Diary security is not initialized on this device.' };
+  }
+
+  try {
+    const extractableMasterKey = await unwrapMasterKey(
+      wrappedByPasscode,
+      passcode,
+      true
+    );
+    await resetFailedAttempts();
+    return { ok: true, extractableMasterKey };
+  } catch {
+    const nextLockout = await recordFailedAttempt();
+    return {
+      ok: false,
+      lockedUntil: nextLockout.lockedUntil,
+      error:
+        nextLockout.lockedUntil > Date.now()
+          ? 'The clasp did not yield. Too many attempts—please wait before trying again.'
+          : 'The device passcode is incorrect.',
+    };
+  }
+}
+
+/** Returns the locally stored recovery-wrapped master key envelope. */
+export async function getLocalRecoveryEnvelope() {
+  return getMetaValue(META_KEYS.WRAPPED_BY_RECOVERY);
+}
+
+/**
+ * Stores a recovery envelope downloaded from the user's cloud account so the
+ * device can perform offline recovery later. The envelope is already wrapped
+ * under the recovery key; no plaintext key material is stored.
+ */
+export async function storeLocalRecoveryEnvelope(envelope) {
+  await setMetaValue(META_KEYS.WRAPPED_BY_RECOVERY, envelope);
+}
+
+/**
+ * Installs an enrollable master key on a newly authorized device. The device
+ * chooses its own local passcode; the passcode wrap never leaves the device.
+ */
+export async function installEnrolledMasterKey(
+  extractableMasterKey,
+  newLocalPasscode,
+  { recoveryEnvelope, keyEpoch = 0 } = {}
+) {
+  assertWebCryptoAvailable();
+  const check = validatePasscodeStrength(newLocalPasscode);
+  if (!check.ok) return check;
+  if (!extractableMasterKey) {
+    return { ok: false, error: 'No master key available for enrollment.' };
+  }
+
+  const wrappedByPasscode = await wrapMasterKey(
+    extractableMasterKey,
+    newLocalPasscode
+  );
+
+  const writes = [
+    setMetaValue(META_KEYS.WRAPPED_BY_PASSCODE, wrappedByPasscode),
+    setMetaValue('entryFormat', 2),
+    setMetaValue(META_KEYS.LOCAL_KEY_EPOCH, Number(keyEpoch) || 0),
+    resetFailedAttempts(),
+  ];
+  if (recoveryEnvelope) {
+    writes.push(setMetaValue(META_KEYS.WRAPPED_BY_RECOVERY, recoveryEnvelope));
+  }
+  await Promise.all(writes);
+
+  const runtimeMasterKey = await unwrapMasterKey(
+    wrappedByPasscode,
+    newLocalPasscode,
+    false
+  );
+  return { ok: true, masterKey: runtimeMasterKey };
 }
 
 /**
