@@ -15,7 +15,12 @@ import {
   USER_A,
   USER_B,
 } from './cloudTestHelpers';
-import { authenticateWithPasscode, isSecurityInitialized, initializeDiarySecurity } from '../authService';
+import {
+  authenticateWithPasscode,
+  isSecurityInitialized,
+  initializeDiarySecurity,
+  rotateRecoveryKey,
+} from '../authService';
 import {
   rotateMasterKeyLocal,
   publishPendingKeyEpoch,
@@ -488,6 +493,70 @@ describe('device pairing, key transfer, revocation checks', () => {
     });
     expect(otherAttempt.ok).toBe(false);
     expect(otherAttempt.error).toMatch(/no encrypted diary/i);
+  });
+
+  it('publishes a rotated local recovery envelope so only the new key recovers', async () => {
+    await actOn(first);
+    const rotated = await rotateRecoveryKey(first.passcode);
+    expect(rotated.ok).toBe(true);
+    expect(rotated.recoveryKey).not.toBe(first.recoveryKey);
+
+    // The hook's publishRecoveryKey action performs these two steps: read the
+    // freshly rotated local wrap, then publish it for the current epoch.
+    const recoveryEnvelope = await getMetaValue('wrappedMasterByRecovery');
+    await first.backend.publishRecoveryEnvelope({
+      deviceId: first.deviceId,
+      keyEpoch: 0,
+      recoveryEnvelope,
+    });
+    expect(service.accounts.get(first.userId).recoveryEnvelope).toEqual(recoveryEnvelope);
+
+    const oldKeyDevice = await freshDevice(service, 'recover-old-wrap');
+    const oldAttempt = await enrollFromRecoveryKey({
+      backend: oldKeyDevice.backend,
+      userId: first.userId,
+      email: first.email,
+      deviceInfo: publicDeviceInfo(oldKeyDevice.identity),
+      recoveryKeyInput: first.recoveryKey,
+      newPasscode: 'old-wrap-pass-123',
+    });
+    expect(oldAttempt.ok).toBe(false);
+    expect(await isSecurityInitialized()).toBe(false);
+
+    const newKeyDevice = await freshDevice(service, 'recover-new-wrap');
+    const newAttempt = await enrollFromRecoveryKey({
+      backend: newKeyDevice.backend,
+      userId: first.userId,
+      email: first.email,
+      deviceInfo: publicDeviceInfo(newKeyDevice.identity),
+      recoveryKeyInput: rotated.recoveryKey,
+      newPasscode: 'new-wrap-pass-123',
+    });
+    expect(newAttempt.ok).toBe(true);
+    expect(newAttempt.masterKey).toBeTruthy();
+  });
+
+  it('removes only revoked devices without cryptographic history', async () => {
+    const extra = await freshDevice(service, 'removable');
+    await extra.backend.registerDevice(publicDeviceInfo(extra.identity));
+
+    // Active devices cannot be pruned (Sign out disconnects locally).
+    await expect(first.backend.removeDevice(extra.deviceId)).rejects.toThrow(/revoked/i);
+
+    await first.backend.revokeDevice(first.deviceId, extra.deviceId);
+    await first.backend.removeDevice(extra.deviceId);
+    expect(await first.backend.getDevice(extra.deviceId)).toBeNull();
+
+    // A device with key-envelope/revision history stays for audit integrity.
+    const paired = await pairSecondDevice({
+      service,
+      first,
+      dbName: uniqueDbName('paired-remove'),
+    });
+    await first.backend.revokeDevice(first.deviceId, paired.deviceId);
+    await expect(first.backend.removeDevice(paired.deviceId)).rejects.toThrow(
+      /cannot be removed/i
+    );
   });
 });
 
@@ -1083,6 +1152,73 @@ describe('master key rotation and epoch enforcement', () => {
     const statusB = await second.engine.syncNow();
     expect(statusB.blockedReason).toBe('rekey-required');
     expect(statusB.phase).toBe('blocked');
+
+    // A stale device id cannot use its still-active registration to hijack the
+    // account: re-registering must not promote it, and it cannot overwrite the
+    // recovery envelope, advance the epoch, approve a pairing at the new epoch,
+    // or push claimed new-epoch revisions. (Registering a brand-new device id
+    // with the same Google session remains a documented nuisance/DoS limit.)
+    await second.backend.registerDevice(publicDeviceInfo(second.identity));
+    expect((await second.backend.getDevice(second.deviceId)).keyEpoch).toBe(0);
+    const currentEnvelope = service.accounts.get(first.userId).recoveryEnvelope;
+    await expect(
+      second.backend.publishRecoveryEnvelope({
+        deviceId: second.deviceId,
+        keyEpoch: 1,
+        recoveryEnvelope: currentEnvelope,
+      })
+    ).rejects.toThrow(/stale/i);
+    await expect(
+      second.backend.rotateAccountKey({
+        deviceId: second.deviceId,
+        expectedKeyEpoch: 1,
+        recoveryEnvelope: currentEnvelope,
+      })
+    ).rejects.toThrow(/stale/i);
+    await expect(
+      second.backend.syncPush({
+        deviceId: second.deviceId,
+        revision: {
+          id: globalThis.crypto.randomUUID(),
+          recordId: 'stale-record',
+          parentRevisionId: null,
+          deviceId: second.deviceId,
+          keyEpoch: 1,
+          ciphertext: 'x'.repeat(64),
+          iv: 'y'.repeat(16),
+          clientCreatedAt: new Date().toISOString(),
+        },
+      })
+    ).rejects.toThrow(/stale/i);
+
+    const pendingPeer = await freshDevice(service, 'stale-approval-peer');
+    const peerInfo = publicDeviceInfo(pendingPeer.identity);
+    const requestId = globalThis.crypto.randomUUID();
+    await pendingPeer.backend.createPairingRequest({
+      requestId,
+      deviceId: pendingPeer.deviceId,
+      deviceName: peerInfo.name,
+      platform: peerInfo.platform,
+      devicePublicKeyJwk: peerInfo.publicKeyJwk,
+      ephemeralPublicKeyJwk: peerInfo.publicKeyJwk,
+      tokenHash: 'a'.repeat(64),
+      expiresAt: service.now() + 5 * 60 * 1000,
+    });
+    await expect(
+      second.backend.approvePairingRequest({
+        requestId,
+        trustedDeviceId: second.deviceId,
+        envelope: {
+          id: globalThis.crypto.randomUUID(),
+          ephemeralPublicKeyJwk: peerInfo.publicKeyJwk,
+          salt: 's'.repeat(24),
+          iv: 'i'.repeat(16),
+          ciphertext: 'c'.repeat(64),
+          keyEpoch: 1,
+        },
+      })
+    ).rejects.toThrow(/stale/i);
+
     // B's local page remains readable offline with its old key.
     expect((await loadEntriesOn(second))[0].content).toBe('content before key rotation');
     // B's old key cannot decrypt the epoch 1 ciphertext.

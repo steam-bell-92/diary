@@ -1224,7 +1224,9 @@ export default function CloudModal({ isOpen, onClose, cloud }) {
                     <p className="qp-cloud-hint">
                       Revoking blocks the device from syncing. If a device was lost or
                       stolen, also rotate the master key in Security → Keys &amp; Cloud
-                      so future pages use a key it does not have.
+                      so future pages use a key it does not have. A revoked device can
+                      be removed only if it never synced or received a key envelope;
+                      devices with cryptographic history stay listed as revoked.
                     </p>
                   </section>
 

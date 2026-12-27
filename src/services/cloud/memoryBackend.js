@@ -132,9 +132,14 @@ class MemoryCloudBackend {
       }
       existing.name = String(deviceInput.name || existing.name).slice(0, 80);
       existing.platform = deviceInput.platform || existing.platform;
-      existing.status = 'active';
-      existing.keyEpoch = this._account()?.keyEpoch ?? 0;
-      existing.lastSyncAt = this.service.now();
+      if (existing.status === 'pending') {
+        // Mirrors register_device: only a pending device is promoted to active
+        // and current account epoch (recovery-key enrollment path). An already
+        // active stale device is never promoted by re-registering.
+        existing.status = 'active';
+        existing.keyEpoch = this._account()?.keyEpoch ?? 0;
+        existing.lastSyncAt = this.service.now();
+      }
       return clone({ id: existing.id, status: existing.status });
     }
 
@@ -158,7 +163,7 @@ class MemoryCloudBackend {
 
   async publishRecoveryEnvelope({ deviceId, keyEpoch, recoveryEnvelope }, options = {}) {
     this._guard('publishRecoveryEnvelope', { deviceId, keyEpoch, recoveryEnvelope, ...options });
-    this._activeDevice(deviceId);
+    const device = this._activeDevice(deviceId);
     if (!validEnvelope(recoveryEnvelope)) {
       throw new Error('Recovery envelope is invalid.');
     }
@@ -178,6 +183,9 @@ class MemoryCloudBackend {
       this.service.accounts.set(this.userId, created);
       return { keyEpoch: created.keyEpoch, updatedAt: created.updatedAt };
     }
+    if (device.keyEpoch !== account.keyEpoch) {
+      throw new Error('Device key epoch is stale; this device must re-enroll or rotate.');
+    }
     if (Number(keyEpoch) !== account.keyEpoch) {
       throw new Error('Key epoch does not match the current cloud account.');
     }
@@ -188,12 +196,15 @@ class MemoryCloudBackend {
 
   async rotateAccountKey({ deviceId, expectedKeyEpoch, recoveryEnvelope }, options = {}) {
     this._guard('rotateAccountKey', { deviceId, expectedKeyEpoch, recoveryEnvelope, ...options });
-    this._activeDevice(deviceId);
+    const device = this._activeDevice(deviceId);
     if (!validEnvelope(recoveryEnvelope)) {
       throw new Error('Recovery envelope is invalid.');
     }
     const account = this._account();
     if (!account) throw new Error('Cloud diary account is not initialized.');
+    if (device.keyEpoch !== account.keyEpoch) {
+      throw new Error('Device key epoch is stale; this device must re-enroll or rotate.');
+    }
     if (account.keyEpoch !== expectedKeyEpoch) {
       throw new Error('Cloud key epoch changed on another device. Synchronize first.');
     }
@@ -202,6 +213,9 @@ class MemoryCloudBackend {
     account.keyEpoch = nextEpoch;
     account.recoveryEnvelope = clone(recoveryEnvelope);
     account.updatedAt = now;
+    // Mirrors rotate_account_key: only the calling device's epoch advances.
+    device.keyEpoch = nextEpoch;
+    device.lastSyncAt = now;
 
     // Old epoch envelopes and pending pairing requests can no longer be used.
     for (const envelope of this.service.keyEnvelopes.values()) {
@@ -250,7 +264,12 @@ class MemoryCloudBackend {
 
   async removeDevice(deviceId, options = {}) {
     this._guard('removeDevice', { deviceId, ...options });
-    this._activeDevice(deviceId);
+    const device = this._deviceOwned(deviceId);
+    // Mirrors remove_unused_device: only revoked, history-free devices can be
+    // pruned. Active devices stay registered (Sign out disconnects locally).
+    if (device.status !== 'revoked') {
+      throw new Error('Only revoked devices can be removed.');
+    }
     const hasRevisions = this.service.revisions.some(
       (row) => row.userId === this.userId && row.deviceId === deviceId
     );
@@ -370,7 +389,7 @@ class MemoryCloudBackend {
 
   async approvePairingRequest({ requestId, trustedDeviceId, envelope }, options = {}) {
     this._guard('approvePairingRequest', { requestId, trustedDeviceId, envelope, ...options });
-    this._activeDevice(trustedDeviceId);
+    const trustedDevice = this._activeDevice(trustedDeviceId);
     requireString(envelope?.id, 'envelope id');
     requireString(envelope?.ciphertext, 'envelope ciphertext');
     requireString(envelope?.iv, 'envelope iv');
@@ -392,6 +411,9 @@ class MemoryCloudBackend {
     }
     const account = this._account();
     if (!account) throw new Error('Cloud diary account is not initialized.');
+    if (trustedDevice.keyEpoch !== account.keyEpoch) {
+      throw new Error('Trusted device key epoch is stale; synchronize or re-enroll first.');
+    }
     if (envelope.keyEpoch !== account.keyEpoch || request.keyEpoch !== account.keyEpoch) {
       throw new Error('Pairing request key epoch does not match the account.');
     }
@@ -487,6 +509,9 @@ class MemoryCloudBackend {
     }
     const account = this._account();
     if (!account) throw new Error('Cloud diary account is not initialized.');
+    if (device.keyEpoch !== account.keyEpoch) {
+      throw new Error('Device key epoch is stale; this device must re-enroll or rotate.');
+    }
     if (revision.keyEpoch !== account.keyEpoch) {
       throw new Error('Key epoch is stale; this device must re-enroll or rotate.');
     }
