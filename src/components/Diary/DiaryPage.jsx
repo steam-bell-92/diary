@@ -171,6 +171,8 @@ const DiaryPage = forwardRef(function DiaryPage(
         {/* Optional Entry Title */}
         <div
           className="qp-page-title-row"
+          onMouseDownCapture={stopFlipPropagation}
+          onTouchStartCapture={stopFlipPropagation}
           onMouseDown={stopFlipPropagation}
           onTouchStart={stopFlipPropagation}
           onPointerDown={stopFlipPropagation}
@@ -193,6 +195,8 @@ const DiaryPage = forwardRef(function DiaryPage(
         {/* Handwritten Entry Body */}
         <div
           className="qp-page-body-wrap"
+          onMouseDownCapture={stopFlipPropagation}
+          onTouchStartCapture={stopFlipPropagation}
           onMouseDown={stopFlipPropagation}
           onTouchStart={stopFlipPropagation}
           onPointerDown={stopFlipPropagation}

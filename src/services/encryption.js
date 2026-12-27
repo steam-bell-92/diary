@@ -200,7 +200,7 @@ export async function unwrapMasterKey(wrappedRecord, secret, extractable = false
 /**
  * Encrypts a JSON-serializable payload with the Master Key and a fresh 96-bit IV.
  */
-export async function encryptPayload(payloadObj, masterKey) {
+export async function encryptPayload(payloadObj, masterKey, aad) {
   assertWebCryptoAvailable();
   if (!masterKey) {
     throw new Error('Cannot encrypt without an active master key.');
@@ -211,7 +211,7 @@ export async function encryptPayload(payloadObj, masterKey) {
   const encoded = textEncoder.encode(JSON.stringify(payloadObj));
 
   const encryptedBuffer = await globalThis.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
+    gcm(iv, aad),
     masterKey,
     encoded
   );
@@ -225,7 +225,7 @@ export async function encryptPayload(payloadObj, masterKey) {
 /**
  * Decrypts and authenticates an AES-GCM payload using the Master Key.
  */
-export async function decryptPayload(ciphertextBase64, ivBase64, masterKey) {
+export async function decryptPayload(ciphertextBase64, ivBase64, masterKey, aad) {
   assertWebCryptoAvailable();
   if (!masterKey) {
     throw new Error('Cannot decrypt without an active master key.');
@@ -238,10 +238,37 @@ export async function decryptPayload(ciphertextBase64, ivBase64, masterKey) {
   const iv = base64ToBytes(ivBase64);
 
   const decryptedBuffer = await globalThis.crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv },
+    gcm(iv, aad),
     masterKey,
     ciphertext
   );
 
   return JSON.parse(textDecoder.decode(decryptedBuffer));
 }
+
+// Authenticated data for v2 records: changing any of these fields breaks decryption.
+export function entryAad(r) {
+  return textEncoder.encode(
+    JSON.stringify([
+      'qp-entry',
+      2,
+      r.id,
+      r.entryDate,
+      r.createdAt,
+      r.updatedAt,
+      r.syncVersion,
+      Boolean(r.isDeleted),
+    ])
+  );
+}
+
+const gcm = (iv, aad) =>
+  aad ? { name: 'AES-GCM', iv, additionalData: aad } : { name: 'AES-GCM', iv };
+
+export const openRecord = (record, key) =>
+  decryptPayload(
+    record.ciphertext,
+    record.iv,
+    key,
+    record.formatVersion === 2 ? entryAad(record) : undefined
+  );
